@@ -8,7 +8,7 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 
 **In scope**
 
-- `classic2gz scan <path>` — inventory every Gazebo Classic usage in URDF, xacro, SDF, world, launch and `package.xml` files. Each finding is classified `auto`, `assisted` or `manual`, with file and line. Non-zero exit code when findings exist, for CI; `--ignore CODE` to accept known findings; text or JSON output. **Implemented, in review.**
+- `classic2gz scan <path>` — inventory every Gazebo Classic usage in URDF, xacro, SDF, world, launch, Python, CMake, C++ and `package.xml` files, with file and line. Each item is `auto`, `assisted`, `manual` or `unresolved`. Other text files are screened for Classic names. The result is `clean`, `findings` or `incomplete`, with a distinct exit code for each; `--ignore CODE` accepts items visibly; text or JSON output. **Implemented; corrected in update 1.1 after review.**
 - `classic2gz migrate <file>` — rewrite supported model plugins and sensors:
   - `libgazebo_ros_diff_drive.so`
   - `libgazebo_ros_joint_state_publisher.so`
@@ -35,7 +35,9 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 
 ## Known limitations (will ship documented)
 
-- Plugins constructed inside xacro macros or conditionals may not be detected.
+- xacro is read as XML and never evaluated. Content inside macros and conditionals is found and reported whether or not it is active; values that need evaluation are reported as `unresolved`.
+- A custom plugin whose source is not under the scanned path cannot be classified and is reported as `unresolved` until declared.
+- Files that `xacro:include` pulls from outside the scanned path are listed, not inspected.
 - Some Classic parameters have no exact equivalent; these are reported, never silently translated.
 - Output is validated structurally by tests; behaviour in simulation is validated only for the fixtures listed in the README.
 
