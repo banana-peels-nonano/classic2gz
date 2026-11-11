@@ -26,12 +26,26 @@
       <joint_name>left_wheel_joint</joint_name>
     </plugin>
     <plugin name="planar" filename="libgazebo_ros_planar_move.so"/>
-    <plugin name="my_thing" filename="libmy_thing.so"/>
+    <!-- source is in this package (src/plugin.cpp): Classic by evidence, despite the namespaced name -->
+    <plugin name="classic_pkg::MyThing" filename="libmy_thing.so"/>
+    <!-- no source anywhere under this path: cannot be decided -->
+    <plugin name="vendor::Thing" filename="libvendor_thing.so"/>
+    <!-- ships with Gazebo Classic -->
+    <plugin name="mud" filename="libMudPlugin.so"/>
     <plugin name="computed" filename="lib${prefix}_plugin.so"/>
     <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
       <parameters>$(find classic_pkg)/config/controllers.yaml</parameters>
     </plugin>
   </gazebo>
+
+  <xacro:include filename="$(find other_pkg)/urdf/common.xacro"/>
+  <xacro:include filename="wheel.xacro"/>
+
+  <xacro:if value="${use_classic}">
+    <gazebo>
+      <plugin name="p3d" filename="libgazebo_ros_p3d.so"/>
+    </gazebo>
+  </xacro:if>
 
   <ros2_control name="GazeboSystem" type="system">
     <hardware>

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from classic2gz.findings import Effort
+from classic2gz.findings import Label
 
 # Sources -----------------------------------------------------------------
 GUIDE = "https://gazebosim.org/docs/harmonic/migrating_gazebo_classic_ros2_packages/"
@@ -31,7 +31,14 @@ class LossyParam:
     only_if: tuple[str, ...] = ()  # report only when the value is one of these
     unless: tuple[str, ...] = ()  # do not report when the value is one of these
 
+    @property
+    def conditional(self) -> bool:
+        return bool(self.only_if or self.unless)
+
     def applies(self, value: str) -> bool:
+        """A value that is a xacro expression cannot be compared, so it always applies."""
+        if "${" in value or "$(" in value:
+            return True
         value = value.strip().lower()
         if self.only_if and value not in self.only_if:
             return False
@@ -41,7 +48,7 @@ class LossyParam:
 @dataclass(frozen=True)
 class PluginRule:
     code: str
-    effort: Effort
+    label: Label
     action: str
     doc: str
     lossy: tuple[LossyParam, ...] = ()
@@ -56,7 +63,7 @@ def plugin_key(filename: str) -> str:
 PLUGINS: dict[str, PluginRule] = {
     "gazebo_ros_diff_drive": PluginRule(
         code="plugin.diff_drive",
-        effort=Effort.AUTO,
+        label=Label.AUTO,
         action="becomes gz-sim-diff-drive-system (gz::sim::systems::DiffDrive); "
         "cmd_vel, odom and tf need ros_gz_bridge entries",
         doc=GUIDE,
@@ -88,7 +95,7 @@ PLUGINS: dict[str, PluginRule] = {
     ),
     "gazebo_ros_joint_state_publisher": PluginRule(
         code="plugin.joint_state_publisher",
-        effort=Effort.AUTO,
+        label=Label.AUTO,
         action="becomes gz-sim-joint-state-publisher-system (gz::sim::systems::JointStatePublisher); "
         "joint_states needs a ros_gz_bridge entry",
         doc=GUIDE,
@@ -96,14 +103,14 @@ PLUGINS: dict[str, PluginRule] = {
     ),
     "gazebo_ros_imu_sensor": PluginRule(
         code="plugin.imu_sensor",
-        effort=Effort.AUTO,
+        label=Label.AUTO,
         action="plugin is removed and the sensor gets a <topic>; the world must load gz-sim-imu-system; "
         "the topic needs a ros_gz_bridge entry",
         doc=GUIDE,
     ),
     "gazebo_ros_ray_sensor": PluginRule(
         code="plugin.ray_sensor",
-        effort=Effort.AUTO,
+        label=Label.AUTO,
         action="plugin is removed; sensor type 'ray' becomes 'gpu_lidar', <ray> becomes <lidar>, "
         "frame_name becomes <gz_frame_id>; the world must load gz-sim-sensors-system",
         doc=GUIDE,
@@ -117,7 +124,7 @@ PLUGINS: dict[str, PluginRule] = {
     ),
     "gazebo_ros_camera": PluginRule(
         code="plugin.camera",
-        effort=Effort.AUTO,
+        label=Label.AUTO,
         action="plugin is removed; the sensor gets <topic> and <gz_frame_id>, the camera gets "
         "<camera_info_topic>; images go through ros_gz_image, camera_info through ros_gz_bridge",
         doc=GUIDE,
@@ -125,7 +132,7 @@ PLUGINS: dict[str, PluginRule] = {
     ),
     "gazebo_ros2_control": PluginRule(
         code="plugin.ros2_control",
-        effort=Effort.ASSISTED,
+        label=Label.ASSISTED,
         action='replace with filename="gz_ros2_control-system" '
         'name="gz_ros2_control::GazeboSimROS2ControlPlugin"; keep <parameters>',
         doc=GZ_ROS2_CONTROL,
@@ -137,54 +144,63 @@ HARDWARE_PLUGINS: dict[str, str] = {
     "gazebo_ros2_control/GazeboSystem": "gz_ros2_control/GazeboSimSystem",
 }
 
-# Markers that a <plugin> already targets the new Gazebo (or Ignition) and is not our concern.
-_MODERN_FILENAME = re.compile(r"(^|/)(lib)?(gz|ign|ignition)[-_]", re.IGNORECASE)
-_MODERN_NAME = re.compile(r"^(gz|ignition)::|^gz_ros2_control::|^ign_ros2_control::")
+# Plugins that can only belong to the new Gazebo (or Ignition) ---------------
+# These prefixes are the official library and namespace families. Nothing else
+# about a plugin's spelling is treated as evidence; see evidence.py.
+OFFICIAL_MODERN_LIBRARIES = ("gz-sim-", "ignition-gazebo-", "gz_ros2_control", "ign_ros2_control")
+OFFICIAL_MODERN_CLASSES = ("gz::sim::systems::", "ignition::gazebo::systems::", "gz_ros2_control::", "ign_ros2_control::")
 
 
-def is_modern_plugin(filename: str, name: str) -> bool:
-    """Heuristic. The new Gazebo requires ``name`` to be the plugin's C++ class
-    (``my_pkg::MyPlugin``); Gazebo Classic treats it as a free-form instance label.
-    A namespaced name is therefore taken as evidence of an already-ported plugin."""
-    name = name.strip()
-    return bool(_MODERN_FILENAME.search(filename.strip()) or _MODERN_NAME.search(name) or "::" in name)
+def is_official_modern_plugin(filename: str, name: str) -> bool:
+    return plugin_key(filename).startswith(OFFICIAL_MODERN_LIBRARIES) or name.strip().startswith(
+        OFFICIAL_MODERN_CLASSES
+    )
+
+
+# Plugins that ship inside Gazebo Classic itself ------------------------------
+# Library names from gazebo-classic, branch gazebo11, commit b22c6e1, plugins/CMakeLists.txt.
+# classic2gz has no mapping for any of them yet.
+CLASSIC_SOURCE = "https://github.com/gazebosim/gazebo-classic/blob/gazebo11/plugins/CMakeLists.txt"
+CLASSIC_BUILTIN_PLUGINS = frozenset(
+    ["ActorPlugin", "ActuatorPlugin", "AmbientOcclusionVisualPlugin", "ArduCopterPlugin", "ArrangePlugin", "AttachLightPlugin", "BlinkVisualPlugin", "BreakableJointPlugin", "BuoyancyPlugin", "CameraPlugin", "CartDemoPlugin", "CessnaPlugin", "ContactPlugin", "ContainPlugin", "DepthCameraPlugin", "DiffDrivePlugin", "FiducialCameraPlugin", "FlashLightPlugin", "FollowerPlugin", "ForceTorquePlugin", "GimbalSmall2dPlugin", "GpuRayPlugin", "HarnessPlugin", "HeightmapLODPlugin", "ImuSensorPlugin", "InitialVelocityPlugin", "JointControlPlugin", "JointTrajectoryPlugin", "KeysToCmdVelPlugin", "KeysToJointsPlugin", "LedPlugin", "LensFlareSensorPlugin", "LiftDragPlugin", "LinearBatteryConsumerPlugin", "LinearBatteryPlugin", "LinkPlot3DPlugin", "MisalignmentPlugin", "ModelPropShop", "MudPlugin", "PlaneDemoPlugin", "PressurePlugin", "RayPlugin", "RaySensorNoisePlugin", "ReflectancePlugin", "RubblePlugin", "ShaderParamVisualPlugin", "SimpleTrackedVehiclePlugin", "SkidSteerDrivePlugin", "SonarPlugin", "SphereAtlasDemoPlugin", "StaticMapPlugin", "StopWorldPlugin", "TouchPlugin", "VariableGearboxPlugin", "VehiclePlugin", "WheelSlipPlugin", "WheelTrackedVehiclePlugin", "WindPlugin", "ElevatorPlugin", "RandomVelocityPlugin", "TransporterPlugin", "HydraPlugin", "HydraDemoPlugin", "JoyPlugin", "CessnaGUIPlugin", "KeyboardGUIPlugin", "LookAtDemoPlugin", "TimerGUIPlugin", "GravityCompensationPlugin", "TrackedVehiclePlugin"]
+)
 
 
 # Sensor types ------------------------------------------------------------
 # Only 'ray' is listed: it is the one type the official guide states is unsupported.
-SENSOR_TYPES: dict[str, tuple[Effort, str, str]] = {
-    "ray": (Effort.AUTO, "sensor type 'ray' is not supported; becomes 'gpu_lidar' with <lidar> instead of <ray>", GUIDE),
+SENSOR_TYPES: dict[str, tuple[Label, str, str]] = {
+    "ray": (Label.AUTO, "sensor type 'ray' is not supported; becomes 'gpu_lidar' with <lidar> instead of <ray>", GUIDE),
 }
 
 
 # package.xml dependencies -------------------------------------------------
-DEPENDENCIES: dict[str, tuple[Effort, str, str]] = {
-    "gazebo_ros_pkgs": (Effort.ASSISTED, "replace with ros_gz_sim, ros_gz_bridge and, for cameras, ros_gz_image", GUIDE),
-    "gazebo_ros": (Effort.ASSISTED, "replace with ros_gz_sim", GUIDE),
-    "gazebo_plugins": (Effort.ASSISTED, "remove; plugins ship with gz-sim, topics are exposed through ros_gz_bridge", GUIDE),
-    "gazebo_ros2_control": (Effort.ASSISTED, "replace with gz_ros2_control", GZ_ROS2_CONTROL),
-    "gazebo_msgs": (Effort.MANUAL, "no drop-in replacement; see ros_gz_interfaces, whose messages and services differ", ROS_GZ),
-    "gazebo_dev": (Effort.MANUAL, "build dependency on the Gazebo Classic C++ API; the code using it must be ported", PLUGIN_PORTING),
-    "gazebo": (Effort.MANUAL, "dependency on Gazebo Classic itself; anything using its API must be ported", PLUGIN_PORTING),
+DEPENDENCIES: dict[str, tuple[Label, str, str]] = {
+    "gazebo_ros_pkgs": (Label.ASSISTED, "replace with ros_gz_sim, ros_gz_bridge and, for cameras, ros_gz_image", GUIDE),
+    "gazebo_ros": (Label.ASSISTED, "replace with ros_gz_sim", GUIDE),
+    "gazebo_plugins": (Label.ASSISTED, "remove; plugins ship with gz-sim, topics are exposed through ros_gz_bridge", GUIDE),
+    "gazebo_ros2_control": (Label.ASSISTED, "replace with gz_ros2_control", GZ_ROS2_CONTROL),
+    "gazebo_msgs": (Label.MANUAL, "no drop-in replacement; see ros_gz_interfaces, whose messages and services differ", ROS_GZ),
+    "gazebo_dev": (Label.MANUAL, "build dependency on the Gazebo Classic C++ API; the code using it must be ported", PLUGIN_PORTING),
+    "gazebo": (Label.MANUAL, "dependency on Gazebo Classic itself; anything using its API must be ported", PLUGIN_PORTING),
 }
 
 
-# Line-based rules for launch files, CMake and C++ --------------------------
+# Line-based rules for Python and launch files, CMake and C++ ---------------
 @dataclass(frozen=True)
 class TextRule:
     code: str
     pattern: re.Pattern
-    effort: Effort
+    label: Label
     found: str
     action: str
     doc: str
 
 
-LAUNCH_RULES: tuple[TextRule, ...] = (
+SCRIPT_RULES: tuple[TextRule, ...] = (
     TextRule(
         "launch.gazebo_ros_package",
         re.compile(r"""['"]gazebo_ros['"]"""),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "uses the gazebo_ros package",
         "use ros_gz_sim instead",
         GUIDE,
@@ -192,7 +208,7 @@ LAUNCH_RULES: tuple[TextRule, ...] = (
     TextRule(
         "launch.classic_launch_file",
         re.compile(r"\b(gzserver|gzclient|gazebo)\.launch\.py\b"),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "includes a Gazebo Classic launch file",
         "include ros_gz_sim's gz_sim.launch.py; pass gz_args ('-r -s <world>' for the server, '-g' for the GUI)",
         GUIDE,
@@ -200,7 +216,7 @@ LAUNCH_RULES: tuple[TextRule, ...] = (
     TextRule(
         "launch.spawn_entity",
         re.compile(r"\bspawn_entity\.py\b"),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "spawns with gazebo_ros spawn_entity.py",
         "use package 'ros_gz_sim', executable 'create'",
         GUIDE,
@@ -208,7 +224,7 @@ LAUNCH_RULES: tuple[TextRule, ...] = (
     TextRule(
         "launch.entity_argument",
         re.compile(r"""['"]-entity['"]"""),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "spawner argument -entity",
         "rename to -name",
         GUIDE,
@@ -216,7 +232,7 @@ LAUNCH_RULES: tuple[TextRule, ...] = (
     TextRule(
         "env.resource_path",
         re.compile(r"\bGAZEBO_(MODEL|RESOURCE)_PATH\b"),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "Gazebo Classic resource path variable",
         "use GZ_SIM_RESOURCE_PATH",
         GUIDE,
@@ -224,15 +240,15 @@ LAUNCH_RULES: tuple[TextRule, ...] = (
     TextRule(
         "env.plugin_path",
         re.compile(r"\bGAZEBO_PLUGIN_PATH\b"),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "Gazebo Classic plugin path variable",
         "use GZ_SIM_SYSTEM_PLUGIN_PATH",
         PLUGIN_PORTING,
     ),
     TextRule(
-        "launch.gazebo_msgs",
+        "api.gazebo_msgs",
         re.compile(r"\bgazebo_msgs\b"),
-        Effort.MANUAL,
+        Label.MANUAL,
         "uses gazebo_msgs",
         "no drop-in replacement; see ros_gz_interfaces, whose messages and services differ",
         ROS_GZ,
@@ -243,7 +259,7 @@ CMAKE_RULES: tuple[TextRule, ...] = (
     TextRule(
         "cmake.gazebo_ros",
         re.compile(r"find_package\(\s*gazebo_(ros_pkgs|ros2_control|ros|plugins)\b", re.IGNORECASE),
-        Effort.ASSISTED,
+        Label.ASSISTED,
         "find_package for a gazebo_ros package",
         "remove it; add find_package for ros_gz or gz_ros2_control packages only if C++ code links against them",
         GUIDE,
@@ -251,7 +267,7 @@ CMAKE_RULES: tuple[TextRule, ...] = (
     TextRule(
         "cmake.classic_api",
         re.compile(r"find_package\(\s*(gazebo|gazebo_dev|gazebo_msgs)\b(?!_)", re.IGNORECASE),
-        Effort.MANUAL,
+        Label.MANUAL,
         "builds against Gazebo Classic",
         "C++ plugins must be ported to gz-sim systems",
         PLUGIN_PORTING,
@@ -262,9 +278,30 @@ CPP_RULES: tuple[TextRule, ...] = (
     TextRule(
         "cpp.classic_api",
         re.compile(r"#\s*include\s*[<\"](gazebo|gazebo_ros)/"),
-        Effort.MANUAL,
+        Label.MANUAL,
         "includes Gazebo Classic headers",
         "this code must be ported to the gz-sim system API",
         PLUGIN_PORTING,
     ),
+    TextRule(
+        "api.gazebo_msgs",
+        re.compile(r"#\s*include\s*[<\"]gazebo_msgs/"),
+        Label.MANUAL,
+        "uses gazebo_msgs",
+        "no drop-in replacement; see ros_gz_interfaces, whose messages and services differ",
+        ROS_GZ,
+    ),
 )
+
+# Screening ------------------------------------------------------------------
+# Files with no dedicated scanner (shell scripts, Dockerfiles, CI and YAML
+# configuration, templates...) are searched for these markers only. A hit is
+# reported as unresolved: the file mentions Gazebo Classic, and classic2gz
+# cannot say what the mention means.
+SCREEN_MARKERS = re.compile(
+    r"gazebo[_-]ros|libgazebo_|gazebo_msgs|gazebo_plugins|GAZEBO_(?:MODEL|RESOURCE|PLUGIN)_PATH"
+    r"|\bgzserver\b|\bgzclient\b|spawn_entity\.py|\bgazebo11\b|gazebo-classic"
+)
+
+# Root elements that identify a .xml file as a robot or world description.
+MODEL_ROOTS = frozenset({"robot", "sdf", "world", "model", "gazebo"})

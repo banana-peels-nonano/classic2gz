@@ -6,51 +6,119 @@ import json
 from itertools import groupby
 
 from classic2gz import __version__
-from classic2gz.findings import ScanResult
+from classic2gz.findings import Finding, ScanResult, Status
+
+SCHEMA_VERSION = 1
+
+_HEADLINES = {
+    Status.CLEAN: "CLEAN: no Gazebo Classic usage found, and everything in scope was inspected",
+    Status.FINDINGS: "FINDINGS: Gazebo Classic usage found",
+    Status.INCOMPLETE: "INCOMPLETE: no Gazebo Classic usage confirmed, but the inspection has gaps",
+}
 
 
 def render_text(result: ScanResult) -> str:
-    lines = [f"classic2gz scan: {result.root}", f"{result.files_scanned} file(s) examined", ""]
-    if result.clean:
-        lines.append("No Gazebo Classic usage found.")
-        return "\n".join(lines) + "\n"
-
-    for path, group in groupby(result.findings, key=lambda f: f.path):
-        lines.append(path)
-        for f in group:
-            lines.append(f"  {f.line:>5}  {f.effort.value:<8}  {f.code}")
-            lines.append(f"         found: {f.found}")
-            lines.append(f"         do:    {f.action}")
-        lines.append("")
-
-    if result.skipped:
-        lines.append("Skipped (could not be checked):")
-        for path, reason in result.skipped:
-            lines.append(f"  {path}: {reason}")
-        lines.append("")
-
+    scope = result.scope
     counts = result.counts()
+    lines = [f"classic2gz scan: {result.root}", f"Result: {_HEADLINES[result.status]}"]
+    if result.status is Status.FINDINGS and not result.complete:
+        lines.append("        The inspection also has gaps; see Unresolved.")
+    if scope.files_inspected == 0:
+        lines.append("        No file under this path could be inspected, so nothing can be said about it.")
+    lines.append("")
+
+    _section(lines, "Findings", result.findings)
+    _section(lines, "Unresolved (classic2gz could not decide; each needs a human look)", result.unresolved)
+    _section(lines, "Ignored (matched --ignore; shown for the record, not counted in the result)", result.ignored,
+             show_rule=True)
+
+    lines.append("Scope")
     lines.append(
-        f"Summary: {counts['auto']} auto, {counts['assisted']} assisted, {counts['manual']} manual"
-        + (f", {len(result.skipped)} skipped" if result.skipped else "")
+        f"  {scope.files_analysed} file(s) analysed, {scope.files_screened} screened for Classic markers only"
+        + _not_inspected(scope.not_inspected)
     )
-    docs = sorted({f.doc for f in result.findings if f.doc})
+    for path, reason in scope.excluded_dirs:
+        lines.append(f"  directory not entered: {path} ({reason})")
+    for entry in scope.modern_plugins:
+        where = f"{entry['path']}:{entry['line']}" if entry["path"] else "not found"
+        lines.append(f"  custom plugin accepted as new-Gazebo: {entry['plugin']} at {where} [{entry['basis']}]")
+    if scope.includes_not_followed:
+        lines.append(f"  {len(scope.includes_not_followed)} xacro include(s) point outside this path and were not followed:")
+        for path, line, target in scope.includes_not_followed[:10]:
+            lines.append(f"    {path}:{line} -> {target}")
+        if len(scope.includes_not_followed) > 10:
+            lines.append(f"    ... and {len(scope.includes_not_followed) - 10} more (all are in the JSON output)")
+    for entry in result.unused_ignores:
+        lines.append(f"  --ignore {entry} matched nothing")
+    lines.append("  xacro is read as XML and never evaluated: content inside macros and xacro:if/unless is")
+    lines.append("  reported whether or not it is active, and ${...} values are not resolved.")
+    lines.append("")
+
+    lines.append(
+        f"Summary: {counts['auto']} auto, {counts['assisted']} assisted, {counts['manual']} manual, "
+        f"{counts['unresolved']} unresolved, {counts['ignored']} ignored"
+    )
+    if counts["auto"]:
+        lines.append("  'auto' marks what `classic2gz migrate` is designed to rewrite; migrate is not released yet.")
+    docs = sorted({f.doc for f in result.items if f.doc})
     if docs:
         lines.append("References:")
         lines.extend(f"  {doc}" for doc in docs)
-    lines.append("")
-    lines.append("Not checked: plugins generated inside xacro macros or conditionals, and files outside this path.")
     return "\n".join(lines) + "\n"
 
 
+def _section(lines: list[str], title: str, items: list[Finding], show_rule: bool = False) -> None:
+    if not items:
+        return
+    lines.append(title)
+    for path, group in groupby(items, key=lambda f: f.path):
+        lines.append(f"  {path}")
+        for f in group:
+            where = f"{f.line:>5}" if f.line else "    -"
+            lines.append(f"  {where}  {f.label.value:<10}  {f.code}")
+            lines.append(f"           found: {f.found}")
+            lines.append(f"           do:    {f.action}")
+            if f.context:
+                lines.append(f"           note:  {f.context}")
+            if show_rule:
+                lines.append(f"           ignored by: --ignore {f.ignored_by}")
+    lines.append("")
+
+
+def _not_inspected(reasons: dict[str, int]) -> str:
+    if not reasons:
+        return ""
+    parts = ", ".join(f"{count} {reason}" for reason, count in sorted(reasons.items()))
+    return f", {sum(reasons.values())} not inspected ({parts})"
+
+
 def render_json(result: ScanResult) -> str:
+    scope = result.scope
     payload = {
         "tool": "classic2gz",
         "version": __version__,
+        "schema_version": SCHEMA_VERSION,
         "root": result.root,
-        "files_scanned": result.files_scanned,
+        "status": result.status.value,
+        "complete": result.complete,
         "summary": result.counts(),
         "findings": [f.to_dict() for f in result.findings],
-        "skipped": [{"path": p, "reason": r} for p, r in result.skipped],
+        "unresolved": [f.to_dict() for f in result.unresolved],
+        "ignored": [f.to_dict() for f in result.ignored],
+        "scope": {
+            "files_analysed": scope.files_analysed,
+            "files_screened": scope.files_screened,
+            "not_inspected": dict(sorted(scope.not_inspected.items())),
+            "excluded_directories": [{"path": p, "reason": r} for p, r in scope.excluded_dirs],
+            "modern_plugins": [
+                {"path": e["path"], "line": e["line"], "plugin": e["plugin"], "basis": e["basis"]}
+                for e in scope.modern_plugins
+            ],
+            "includes_not_followed": [
+                {"path": p, "line": line, "target": t} for p, line, t in scope.includes_not_followed
+            ],
+            "xacro_evaluated": False,
+        },
+        "unused_ignores": result.unused_ignores,
     }
     return json.dumps(payload, indent=2) + "\n"

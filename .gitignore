@@ -15,4 +15,5 @@ venv/
 .DS_Store
 
 # Local files
+*.patch
 *.zip

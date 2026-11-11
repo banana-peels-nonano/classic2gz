@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- A plugin inside a macro body is ordinary XML and must be found. -->
+  <xacro:macro name="wheel_sim" params="side sensor_type">
+    <gazebo reference="${side}_wheel">
+      <sensor name="${side}_contact" type="${sensor_type}"/>
+      <plugin name="${side}_force" filename="libgazebo_ros_force.so"/>
+    </gazebo>
+  </xacro:macro>
+</robot>
