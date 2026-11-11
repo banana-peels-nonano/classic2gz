@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 from itertools import groupby
 
 from classic2gz import __version__
+from classic2gz.bridge import complete
+from classic2gz.bridge import render as render_bridge
 from classic2gz.findings import Finding, ScanResult, Status
+from classic2gz.migrate import MigrationResult
+from classic2gz.transforms import CHANGED, INFO, REVIEW, SKIPPED
 
 SCHEMA_VERSION = 1
 
@@ -122,3 +127,51 @@ def render_json(result: ScanResult) -> str:
         "unused_ignores": result.unused_ignores,
     }
     return json.dumps(payload, indent=2) + "\n"
+
+
+# migrate ---------------------------------------------------------------------
+_NOTE_SECTIONS = (
+    (REVIEW, "Review (approximated, removed or uncertain; each needs a human look)"),
+    (SKIPPED, "Skipped (recognised, deliberately not rewritten)"),
+    (CHANGED, "Changed (same meaning, new spelling)"),
+    (INFO, "For information"),
+)
+
+
+def render_migration(result: MigrationResult, written: bool, bridge_path: str) -> str:
+    """The migration report. With ``written`` false it is a preview and includes the diff."""
+    lines = [f"classic2gz migrate: {result.path}"]
+    if not result.changed:
+        lines.append("Result: NOTHING TO DO: no plugin that migrate supports was rewritten")
+    else:
+        state = "written" if written else "PREVIEW, nothing was written (use --write to apply)"
+        lines.append(f"Result: {result.plugins_rewritten} plugin(s) rewritten; {state}")
+    lines.append("        Line numbers below refer to the file as it was before migration.")
+    lines.append("")
+    for level, title in _NOTE_SECTIONS:
+        notes = [note for note in result.notes if note.level == level]
+        if not notes:
+            continue
+        lines.append(title)
+        for note in notes:
+            lines.append(f"  {note.line:>5}  {note.code}")
+            lines.append(f"         {note.text}")
+            if note.doc:
+                lines.append(f"         source: {note.doc}")
+        lines.append("")
+    if not result.changed:
+        return "\n".join(lines) + "\n"
+
+    lines.append(f"Bridge: {len(complete(result.bridge))} entries, {'written to' if written else 'would be written to'} {bridge_path}")
+    lines.append("Not done by migrate: the world file's system plugins, launch files, package.xml.")
+    lines.append("Run `classic2gz scan` on the package to list what remains.")
+    if not written:
+        diff = difflib.unified_diff(
+            result.original.splitlines(keepends=True),
+            result.migrated.splitlines(keepends=True),
+            f"{result.path} (before)",
+            f"{result.path} (after)",
+        )
+        lines += ["", "Diff", "".join(diff).rstrip("\n"), "", f"Bridge configuration ({bridge_path})",
+                  render_bridge(result.bridge, result.path).rstrip("\n")]
+    return "\n".join(lines) + "\n"

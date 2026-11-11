@@ -7,18 +7,30 @@ Exit codes of ``scan``:
     2  usage       bad arguments or a path that does not exist; nothing was scanned
     3  incomplete  nothing found, but something could not be inspected or decided
     4  error       classic2gz itself failed; the result is not to be trusted
+
+Exit codes of ``migrate``:
+
+    0  nothing to do, or (with --write) the file was rewritten
+    1  preview only: changes are available and were not written
+    2  usage       bad arguments, a missing file, or a bridge file that would be overwritten
+    3  refused     the file could not be migrated safely and was left untouched
+    4  error       classic2gz itself failed; nothing was written
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from classic2gz import __version__
+from classic2gz.bridge import render as render_bridge
 from classic2gz.findings import Status
-from classic2gz.report import render_json, render_text
+from classic2gz.migrate import MigrationRefused, migrate_file
+from classic2gz.report import render_json, render_migration, render_text
 from classic2gz.scan import scan_path
 
 EXIT_CLEAN = 0
@@ -26,6 +38,10 @@ EXIT_FINDINGS = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 EXIT_ERROR = 4
+EXIT_CHANGES_PENDING = 1
+EXIT_REFUSED = 3
+
+_MODEL_SUFFIXES = (".urdf", ".xacro", ".sdf", ".world", ".gazebo", ".xml")
 
 _STATUS_EXIT = {Status.CLEAN: EXIT_CLEAN, Status.FINDINGS: EXIT_FINDINGS, Status.INCOMPLETE: EXIT_INCOMPLETE}
 
@@ -66,13 +82,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit 0 for findings and incomplete inspections; usage and internal errors keep their codes",
     )
+
+    migrate = commands.add_parser(
+        "migrate",
+        help="rewrite the supported Gazebo Classic plugins in one model file (preview unless --write)",
+        epilog="exit codes: 0 nothing to do or written, 1 preview with changes pending, 2 usage error, "
+        "3 refused (file untouched), 4 internal error",
+    )
+    migrate.add_argument("file", help="a URDF, xacro or SDF file")
+    migrate.add_argument("--write", action="store_true", help="rewrite the file in place and write the bridge file")
+    migrate.add_argument(
+        "--bridge",
+        metavar="PATH",
+        help="where to write the ros_gz_bridge configuration (default: next to the file, NAME.bridge.yaml)",
+    )
+    migrate.add_argument("--force", action="store_true", help="overwrite an existing bridge file")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)  # argparse exits with 2 on bad arguments
     try:
-        return _scan(args)
+        return _migrate(args) if args.command == "migrate" else _scan(args)
     except Exception as exc:
         if os.environ.get("CLASSIC2GZ_DEBUG"):
             raise
@@ -101,3 +132,67 @@ def _scan(args) -> int:
         except (OSError, ValueError, AttributeError):
             pass
     return code
+
+
+def default_bridge_path(model: Path) -> Path:
+    """robot.urdf.xacro -> robot.bridge.yaml, next to the model."""
+    name = model.name
+    while name.lower().endswith(_MODEL_SUFFIXES):
+        name = name[: name.rfind(".")]
+    return model.with_name(f"{name or model.name}.bridge.yaml")
+
+
+def _migrate(args) -> int:
+    model = Path(args.file)
+    if not model.is_file():
+        print(f"classic2gz: not a file: {args.file}", file=sys.stderr)
+        return EXIT_USAGE
+    bridge_path = Path(args.bridge) if args.bridge else default_bridge_path(model)
+    try:
+        result = migrate_file(model)
+    except MigrationRefused as refusal:
+        print(f"classic2gz: {args.file} was not changed: {refusal}", file=sys.stderr)
+        return EXIT_REFUSED
+
+    bridge_text = render_bridge(result.bridge, model.name)
+    write = args.write and result.changed
+    if write and bridge_path.exists() and not args.force and bridge_path.read_text(encoding="utf-8") != bridge_text:
+        print(
+            f"classic2gz: {bridge_path} already exists and differs; nothing was written. "
+            "Use --force to overwrite it or --bridge to choose another path.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if write:
+        _replace(model, result.migrated)
+        _replace(bridge_path, bridge_text)
+    try:
+        sys.stdout.write(render_migration(result, written=write, bridge_path=str(bridge_path)))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError, AttributeError):
+            pass
+    if result.changed and not write:
+        return EXIT_CHANGES_PENDING
+    return EXIT_CLEAN
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write through a temporary file in the same directory, so a failure cannot leave half a file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+        if path.exists():
+            shutil.copymode(path, temporary)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(temporary, 0o666 & ~umask)  # mkstemp creates 0600; a new file should follow the umask
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        raise

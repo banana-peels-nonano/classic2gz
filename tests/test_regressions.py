@@ -400,11 +400,11 @@ def test_values_that_need_evaluation_are_unresolved_not_guessed(tree):
 def test_value_dependent_parameter_with_expression_is_reported_with_a_caveat(tree):
     root = tree({"robot.xacro": urdf(
         '<gazebo><plugin name="dd" filename="libgazebo_ros_diff_drive.so">'
-        "<publish_odom>${publish}</publish_odom><publish_odom_tf>true</publish_odom_tf></plugin></gazebo>"
+        "<publish_wheel_tf>${wheel_tf}</publish_wheel_tf><odometry_source>0</odometry_source></plugin></gazebo>"
     )})
     items = {f.code: f for f in scan_path(root).items}
-    assert "not evaluated" in items["plugin.diff_drive.publish_odom"].context
-    assert "plugin.diff_drive.publish_odom_tf" not in items  # a literal true is fine
+    assert "not evaluated" in items["plugin.diff_drive.publish_wheel_tf"].context
+    assert "plugin.diff_drive.odometry_source" not in items  # a literal 0 (encoder) is fine
 
 
 def test_includes_outside_the_path_are_listed_not_followed(tree):

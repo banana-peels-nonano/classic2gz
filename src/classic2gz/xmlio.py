@@ -24,6 +24,11 @@ def parse(path: Path) -> etree._ElementTree:
     return etree.parse(str(path), _parser())
 
 
+def parse_text(text: str) -> etree._Element:
+    """Parse XML held in a string, with the same safety settings. Returns the root element."""
+    return etree.fromstring(text.encode("utf-8"), _parser())
+
+
 def text_of(element: etree._Element | None) -> str:
     if element is None or element.text is None:
         return ""
@@ -51,6 +56,16 @@ def is_xacro(element: etree._Element, name: str) -> bool:
 def has_substitution(value: str | None) -> bool:
     """True when a value depends on xacro evaluation: ${...} or $(...)."""
     return bool(value) and ("${" in value or "$(" in value)
+
+
+def in_conditional(element: etree._Element) -> bool:
+    """True when the element sits inside an xacro:if or xacro:unless block."""
+    parent = element.getparent()
+    while parent is not None:
+        if is_xacro(parent, "if") or is_xacro(parent, "unless"):
+            return True
+        parent = parent.getparent()
+    return False
 
 
 def xacro_context(element: etree._Element) -> str:

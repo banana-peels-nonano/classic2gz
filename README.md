@@ -2,7 +2,7 @@
 
 Scan and migrate ROS 2 simulation packages from **Gazebo Classic** to the **new Gazebo** (Harmonic and later).
 
-> **Status: pre-release.** Only `classic2gz scan` exists today. `classic2gz migrate` is in development; see [ROADMAP.md](ROADMAP.md).
+> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites two plugins so far (diff drive and joint state publisher); the sensor plugins are next. See [ROADMAP.md](ROADMAP.md).
 > Unofficial project, not affiliated with Open Robotics.
 
 ## Try it
@@ -21,7 +21,7 @@ Every item carries one label:
 
 | Label | Meaning |
 |---|---|
-| `auto` | Gazebo Classic usage that `classic2gz migrate` is designed to rewrite (not released yet) |
+| `auto` | Gazebo Classic usage that `classic2gz migrate` is designed to rewrite. Today it rewrites the diff drive and joint state publisher; the IMU, lidar and camera plugins are labelled `auto` but not rewritten yet |
 | `assisted` | Gazebo Classic usage with a known replacement, printed in the report; you apply or review it |
 | `manual` | Gazebo Classic usage with no known mapping; needs porting by hand |
 | `unresolved` | classic2gz could not decide. Either a file could not be inspected, or there is no evidence either way |
@@ -78,10 +78,32 @@ classic2gz scan . --ignore material --ignore plugin.unverified
 
 `--format json` produces the same information for tools; `status`, `complete` and `scope` mirror the sections above.
 
+## Migrating a file
+
+```bash
+classic2gz migrate urdf/robot.urdf.xacro           # preview: report, diff and bridge file, nothing written
+classic2gz migrate urdf/robot.urdf.xacro --write   # rewrite in place and write robot.bridge.yaml beside it
+```
+
+Supported so far: `libgazebo_ros_diff_drive.so` and `libgazebo_ros_joint_state_publisher.so`.
+
+What `migrate` promises:
+
+- **Only the plugin changes.** The file is edited as text, not re-serialised. Comments, attribute order, quoting, indentation and line endings elsewhere are untouched, and on every run the tool checks that the document outside the rewritten plugins is identical before it returns anything. If that check fails, or the file cannot be mapped safely, it refuses and leaves the file alone (exit 3).
+- **Behaviour over spelling.** The mappings were written from the two plugins' source code. Where their defaults differ, the Classic default is written out; for example a diff drive without `<wheel_diameter>` gets `<wheel_radius>0.075</wheel_radius>`, because Classic assumed 0.15 m and the new plugin assumes 0.2 m.
+- **Nothing lossy is silent.** The report lists every parameter that was approximated or removed under "Review", with the reason and a source link. Example: Classic's `max_wheel_acceleration` becomes a vehicle-level limit, which matches when driving straight and is looser in turns.
+- **Conditional blocks are left alone.** A plugin inside `xacro:if` / `xacro:unless` is reported and not rewritten, so a Classic branch you kept on purpose is not destroyed.
+- **Topics get a bridge file.** Classic plugins were ROS nodes; the new ones are not. `migrate` writes a `ros_gz_bridge` configuration with one entry per topic the Classic plugin actually used, namespace and remappings included.
+
+`migrate` does not touch the world file, launch files or `package.xml`; `scan` lists those. Running the result in a simulator is still your check to make: `tests/sim/smoke.sh` does it for a small test robot.
+
+Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error, `3` refused, `4` internal error.
+
 ## Known limits
 
 - Line-based matching can miss a package name built from variables, and can match text inside a Python docstring.
 - Only files under the scanned path are considered; the result says nothing about packages they depend on.
+- `migrate` has been checked against the plugins' sources and by tests on its output text. Its behaviour in a running simulator has been checked only as far as `tests/sim/smoke.sh` goes.
 - Tested on Linux only.
 
 ## License

@@ -16,6 +16,14 @@ from classic2gz.findings import Label
 GUIDE = "https://gazebosim.org/docs/harmonic/migrating_gazebo_classic_ros2_packages/"
 COMPARISON = "https://gazebosim.org/docs/harmonic/comparison/"
 PLUGIN_PORTING = "https://gazebosim.org/api/sim/8/migrationplugins.html"
+# Plugin sources, read at these commits. They outrank the guide where the two disagree.
+CLASSIC_DIFF_DRIVE = "https://github.com/ros-simulation/gazebo_ros_pkgs/blob/ros2/gazebo_plugins/src/gazebo_ros_diff_drive.cpp"
+CLASSIC_JOINT_STATES = (
+    "https://github.com/ros-simulation/gazebo_ros_pkgs/blob/ros2/gazebo_plugins/src/gazebo_ros_joint_state_publisher.cpp"
+)
+GZ_DIFF_DRIVE = "https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/systems/diff_drive/DiffDrive.hh"
+GZ_JOINT_STATES = "https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/systems/joint_state_publisher/JointStatePublisher.hh"
+ROS_GZ_BRIDGE = "https://github.com/gazebosim/ros_gz/blob/jazzy/ros_gz_bridge/README.md"
 GZ_ROS2_CONTROL = "https://control.ros.org/jazzy/doc/gz_ros2_control/doc/index.html"
 MATERIALS = "https://discourse.openrobotics.org/t/migration-support-for-models-with-material-scripts/48782"
 ROS_GZ = "https://github.com/gazebosim/ros_gz"
@@ -67,6 +75,7 @@ PLUGINS: dict[str, PluginRule] = {
         action="becomes gz-sim-diff-drive-system (gz::sim::systems::DiffDrive); "
         "cmd_vel, odom and tf need ros_gz_bridge entries",
         doc=GUIDE,
+        # Notes below were checked against both plugins' sources; see transforms.py for the references.
         lossy=(
             LossyParam(
                 "max_wheel_torque",
@@ -74,23 +83,24 @@ PLUGINS: dict[str, PluginRule] = {
             ),
             LossyParam(
                 "max_wheel_acceleration",
-                "no exact equivalent; <max_linear_acceleration> limits the whole vehicle, not each wheel",
-            ),
-            LossyParam(
-                "publish_odom",
-                "cannot be switched off in the plugin; leave the odom topic out of the bridge instead",
-                only_if=("false", "0"),
-            ),
-            LossyParam(
-                "publish_odom_tf",
-                "cannot be switched off in the plugin; leave the tf topic out of the bridge instead",
-                only_if=("false", "0"),
+                "becomes <max_linear_acceleration> and <min_linear_acceleration> with the same value: "
+                "equivalent when driving straight, not while turning",
+                unless=("0", "0.0"),
             ),
             LossyParam(
                 "publish_wheel_tf",
-                "no equivalent found; wheel transforms come from joint states and robot_state_publisher",
+                "no equivalent; wheel transforms come from joint states and robot_state_publisher",
                 only_if=("true", "1"),
             ),
+            LossyParam(
+                "odometry_source",
+                "Classic published ground-truth odometry (source 1, also its default); the new plugin "
+                "integrates wheel motion, so odometry will drift where it did not before",
+                only_if=("1",),
+            ),
+            LossyParam("covariance_x", "no equivalent; the new plugin publishes no covariance"),
+            LossyParam("covariance_y", "no equivalent; the new plugin publishes no covariance"),
+            LossyParam("covariance_yaw", "no equivalent; the new plugin publishes no covariance"),
         ),
     ),
     "gazebo_ros_joint_state_publisher": PluginRule(
@@ -99,7 +109,12 @@ PLUGINS: dict[str, PluginRule] = {
         action="becomes gz-sim-joint-state-publisher-system (gz::sim::systems::JointStatePublisher); "
         "joint_states needs a ros_gz_bridge entry",
         doc=GUIDE,
-        lossy=(LossyParam("update_rate", "not supported by the new plugin; it will be dropped"),),
+        lossy=(
+            LossyParam(
+                "update_rate",
+                "kept, but only gz-sim 8.14 and later honour it; earlier versions publish every simulation step",
+            ),
+        ),
     ),
     "gazebo_ros_imu_sensor": PluginRule(
         code="plugin.imu_sensor",
