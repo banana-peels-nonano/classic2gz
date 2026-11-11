@@ -1,0 +1,67 @@
+<?xml version="1.0"?>
+<!-- Hand-written fixture: every construct classic2gz scan knows about. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="bot">
+  <xacro:property name="wheel_d" value="0.1"/>
+  <link name="base_link"/>
+  <link name="lidar_link"/>
+
+  <gazebo reference="base_link">
+    <material>Gazebo/Orange</material>
+  </gazebo>
+
+  <gazebo>
+    <plugin name="diff_drive" filename="libgazebo_ros_diff_drive.so">
+      <ros>
+        <namespace>/bot</namespace>
+      </ros>
+      <left_joint>left_wheel_joint</left_joint>
+      <right_joint>right_wheel_joint</right_joint>
+      <wheel_separation>0.3</wheel_separation>
+      <wheel_diameter>${wheel_d}</wheel_diameter>
+      <max_wheel_torque>20</max_wheel_torque>
+      <publish_odom>true</publish_odom>
+      <publish_wheel_tf>true</publish_wheel_tf>
+    </plugin>
+    <plugin name="joint_states" filename="libgazebo_ros_joint_state_publisher.so">
+      <joint_name>left_wheel_joint</joint_name>
+    </plugin>
+    <plugin name="planar" filename="libgazebo_ros_planar_move.so"/>
+    <plugin name="my_thing" filename="libmy_thing.so"/>
+    <plugin name="computed" filename="lib${prefix}_plugin.so"/>
+    <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
+      <parameters>$(find classic_pkg)/config/controllers.yaml</parameters>
+    </plugin>
+  </gazebo>
+
+  <ros2_control name="GazeboSystem" type="system">
+    <hardware>
+      <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+    </hardware>
+  </ros2_control>
+
+  <gazebo reference="lidar_link">
+    <sensor name="lidar" type="ray">
+      <ray/>
+      <plugin name="scan" filename="libgazebo_ros_ray_sensor.so">
+        <output_type>sensor_msgs/LaserScan</output_type>
+        <frame_name>lidar_link</frame_name>
+      </plugin>
+    </sensor>
+    <sensor name="bare_lidar" type="ray">
+      <ray/>
+    </sensor>
+    <sensor name="cloud" type="ray">
+      <plugin name="cloud" filename="libgazebo_ros_ray_sensor.so">
+        <output_type>sensor_msgs/PointCloud2</output_type>
+      </plugin>
+    </sensor>
+    <sensor name="rgb" type="camera">
+      <camera/>
+      <plugin name="rgb" filename="libgazebo_ros_camera.so"/>
+    </sensor>
+    <sensor name="depth" type="depth">
+      <camera/>
+      <plugin name="depth" filename="libgazebo_ros_camera.so"/>
+    </sensor>
+  </gazebo>
+</robot>
