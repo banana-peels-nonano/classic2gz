@@ -9,16 +9,17 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 **In scope**
 
 - `classic2gz scan <path>` — inventory every Gazebo Classic usage in URDF, xacro, SDF, world, launch, Python, CMake, C++ and `package.xml` files, with file and line. Each item is `auto`, `assisted`, `manual` or `unresolved`. Other text files are screened for Classic names. The result is `clean`, `findings` or `incomplete`, with a distinct exit code for each; `--ignore CODE` accepts items visibly; text or JSON output. **Implemented; corrected in update 1.1 after review.**
-- `classic2gz migrate <file>` — rewrite supported model plugins and sensors:
-  - `libgazebo_ros_diff_drive.so`
-  - `libgazebo_ros_joint_state_publisher.so`
+- `classic2gz migrate <file>` — rewrite supported model plugins and sensors, as text edits that leave the rest of the file byte-identical; preview by default, `--write` to apply:
+  - `libgazebo_ros_diff_drive.so` — **implemented, in review**
+  - `libgazebo_ros_joint_state_publisher.so` — **implemented, in review**
   - `libgazebo_ros_imu_sensor.so`
   - `libgazebo_ros_ray_sensor.so` (including `ray` → `gpu_lidar`)
   - `libgazebo_ros_camera.so` (plain `type="camera"` sensors only)
 - Generated `ros_gz_bridge` YAML for the topics those plugins need.
 - A migration report listing every dropped, approximated or unconvertible item with a link to the official documentation.
 - Works on xacro sources without a ROS installation.
-- Golden test against the public TurtleBot3 before/after pair.
+- Reference test on the public TurtleBot3 Classic model. Expected values come from the plugins' sources, not from the public migrated file, which sets a parameter the new plugin does not read (`odom_publisher_frequency`; `tests/sim/frequency_control.sh` measures the difference).
+- A simulator smoke test (`tests/sim/smoke.sh`) that runs migrated output in the new Gazebo.
 
 **Stretch (only if the above is verified by 15 November)**
 
@@ -39,6 +40,7 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 - A custom plugin whose source is not under the scanned path cannot be classified and is reported as `unresolved` until declared.
 - Files that `xacro:include` pulls from outside the scanned path are listed, not inspected.
 - Some Classic parameters have no exact equivalent; these are reported, never silently translated.
+- `migrate` works on one file at a time and does not rewrite plugins inside `xacro:if` / `xacro:unless`.
 - Output is validated structurally by tests; behaviour in simulation is validated only for the fixtures listed in the README.
 
 ## After v0.1.0
