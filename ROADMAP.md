@@ -1,0 +1,55 @@
+# Roadmap
+
+`classic2gz` is an unofficial tool that helps move ROS 2 simulation packages from Gazebo Classic to the new Gazebo. Not affiliated with Open Robotics.
+
+## v0.1.0 — target 17 November 2026
+
+One complete workflow: point the tool at a package, learn exactly what must change, and get the model files rewritten.
+
+**In scope**
+
+- `classic2gz scan <path>` — inventory every Gazebo Classic usage in URDF, xacro, SDF, world, launch and `package.xml` files. Each finding is classified `auto`, `assisted` or `manual`, with file and line. Non-zero exit code when findings exist, for CI; `--ignore CODE` to accept known findings; text or JSON output. **Implemented, in review.**
+- `classic2gz migrate <file>` — rewrite supported model plugins and sensors:
+  - `libgazebo_ros_diff_drive.so`
+  - `libgazebo_ros_joint_state_publisher.so`
+  - `libgazebo_ros_imu_sensor.so`
+  - `libgazebo_ros_ray_sensor.so` (including `ray` → `gpu_lidar`)
+  - `libgazebo_ros_camera.so` (plain `type="camera"` sensors only)
+- Generated `ros_gz_bridge` YAML for the topics those plugins need.
+- A migration report listing every dropped, approximated or unconvertible item with a link to the official documentation.
+- Works on xacro sources without a ROS installation.
+- Golden test against the public TurtleBot3 before/after pair.
+
+**Stretch (only if the above is verified by 15 November)**
+
+- `libgazebo_ros2_control.so` → `gz_ros2_control`
+- World-file system plugin block insertion
+
+**Explicitly out of scope for v0.1.0**
+
+- Automatic edits to launch files, `package.xml` or `CMakeLists.txt` (reported with exact replacements instead)
+- Porting custom C++ plugins
+- Material scripts, model database URIs
+- ROS 1
+- Targeting anything older than Gazebo Harmonic
+
+## Known limitations (will ship documented)
+
+- Plugins constructed inside xacro macros or conditionals may not be detected.
+- Some Classic parameters have no exact equivalent; these are reported, never silently translated.
+- Output is validated structurally by tests; behaviour in simulation is validated only for the fixtures listed in the README.
+
+## After v0.1.0
+
+Ordered by expected value; will be re-ordered by what users actually ask for.
+
+1. More plugins: planar move, depth/RGB-D camera, GPS, force-torque, bumper, P3D, Ackermann.
+2. Launch-file rewriting for the common `gazebo_ros` patterns.
+3. `--dual` mode: emit a xacro that supports Classic and new Gazebo behind an argument, for projects that must support Humble and Jazzy at once.
+4. GitHub Action wrapping `scan`.
+5. A community-maintained mapping table as data (YAML), so adding a plugin does not require Python.
+6. New-Gazebo version-to-version upgrades (e.g. Harmonic → Jetty) if demand appears.
+
+## Longevity note
+
+A migration tool has a natural end of life. ROS 2 Humble, the last LTS paired with Gazebo Classic, is scheduled for EOL in May 2027; demand should peak around then and decline after. Items 3 and 6 are how the project stays useful beyond that.
