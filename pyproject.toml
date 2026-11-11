@@ -22,7 +22,7 @@ classifiers = [
 dependencies = ["lxml>=4.9"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=8.4"]
 
 [project.scripts]
 classic2gz = "classic2gz.cli:main"
@@ -32,3 +32,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Load no third-party pytest plugins. In a shell where ROS is sourced, PYTHONPATH
+# exposes ROS's own pytest plugins (launch_testing, ament_*); pytest would import
+# them, and they fail inside a virtual environment that lacks their dependencies.
+# This suite uses built-in fixtures only. Needs pytest 8.4 or newer.
+addopts = ["--disable-plugin-autoload"]
