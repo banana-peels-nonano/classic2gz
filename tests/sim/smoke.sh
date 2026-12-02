@@ -9,6 +9,8 @@
 #   Part 2  ROS side: the generated bridge file is accepted by ros_gz_bridge, and a ROS node sees the
 #           topics, types, frames, rates and acceleration limit the Classic robot had.
 #   Part 3  The same robot with a namespace on its plugins.
+#   Part 4  An IMU, two lidars and a camera: from Gazebo and from ROS. Lidars and cameras are rendered;
+#           where rendering is unavailable that part is reported as skipped, with the simulator's reason.
 #
 # Usage: bash tests/sim/smoke.sh       (exit code = number of failed checks)
 set -uo pipefail
@@ -102,4 +104,33 @@ start_bridge spaced "$work/spaced.bridge.yaml"
 check "ros_gz_bridge accepts the namespaced bridge file" kill -0 "$bridge"
 "$ros_python" "$sim_dir/ros_probe.py" --namespace tb3 | grep -v '^ROS_ODOM'
 failures=$((failures + PIPESTATUS[0]))
+stop_sim
+
+# ------------------------------------------------------------------ 4. sensors
+echo; echo "Part 4: IMU, lidars and camera"
+cp "$sim_dir/classic_sensors.sdf" "$work/sensors.sdf"
+check "migrate rewrites the sensor world" classic2gz migrate "$work/sensors.sdf" --write
+check "the report names the world systems the sensors need" \
+  bash -c "classic2gz migrate '$sim_dir/classic_sensors.sdf' | grep -q 'gz-sim-imu-system' && classic2gz migrate '$sim_dir/classic_sensors.sdf' | grep -q 'gz-sim-sensors-system'"
+add_world_systems "$work/sensors.sdf" physics commands scene imu sensors
+start_sim sensors "$work/sensors.sdf" --headless-rendering
+sleep 6   # rendering sensors take longer to come up
+check "gz sim is still running" kill -0 "$server"
+gz topic -l > "$work/topics_sensors.txt" 2>&1
+check "gz topic /imu exists" grep -qx /imu "$work/topics_sensors.txt"
+rendered=imu
+if grep -qx /scan "$work/topics_sensors.txt"; then
+  rendered=imu,rendered
+  for topic in /scan /cloud/out/points /front/image_raw /front/camera_info; do
+    check "gz topic $topic exists" grep -qx "$topic" "$work/topics_sensors.txt"
+  done
+else
+  echo "SKIP  lidar and camera: the rendering sensors did not start. The simulator says:"
+  sed 's/\x1b\[[0-9;]*m//g' "$work/gz_sensors.log" | grep -E 'Err|ogre|render|EGL' | head -n 5 | sed 's/^/      /'
+  skipped=$((skipped + 1))
+fi
+start_bridge sensors "$work/sensors.bridge.yaml"
+check "ros_gz_bridge accepts the sensor bridge file" kill -0 "$bridge"
+"$ros_python" "$sim_dir/ros_sensor_probe.py" --parts "$rendered"
+failures=$((failures + $?))
 finish

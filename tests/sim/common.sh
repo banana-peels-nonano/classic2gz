@@ -41,8 +41,9 @@ check() {  # check "description" command...
   if "$@" >/dev/null 2>&1; then echo "PASS  $what"; else echo "FAIL  $what"; failures=$((failures + 1)); fi
 }
 
-start_sim() {  # start_sim NAME WORLD
-  gz sim -s -r "$2" > "$work/gz_$1.log" 2>&1 &
+start_sim() {  # start_sim NAME WORLD [extra gz sim arguments]
+  local name=$1 world=$2; shift 2
+  gz sim -s -r "$@" "$world" > "$work/gz_$name.log" 2>&1 &
   server=$!
   sleep 6
 }
@@ -83,6 +84,25 @@ PY
 
 between() {  # between VALUE LOW HIGH
   python3 -c "import sys; v, lo, hi = map(float, sys.argv[1:]); sys.exit(0 if lo <= v <= hi else 1)" "$1" "$2" "$3"
+}
+
+add_world_systems() {  # add_world_systems WORLD system...: what the migration report says the world needs
+  python3 - "$@" <<'PY'
+import sys
+systems = {
+    "physics": '<plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>',
+    "commands": '<plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>',
+    "scene": '<plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>',
+    "imu": '<plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>',
+    "sensors": '<plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">'
+               "<render_engine>ogre2</render_engine></plugin>",
+}
+path, wanted = sys.argv[1], sys.argv[2:]
+text = open(path).read()
+marker = '<world name="smoke">'
+assert marker in text, "world element not found"
+open(path, "w").write(text.replace(marker, marker + "".join(f"\n    {systems[name]}" for name in wanted), 1))
+PY
 }
 
 find_ros_bridge() {  # sets bridge_exe and ros_python, or leaves them empty

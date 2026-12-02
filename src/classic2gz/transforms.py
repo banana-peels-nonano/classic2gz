@@ -8,7 +8,14 @@ Every rule here was written from the plugins' own sources, not from examples:
   New       gz-sim, branch gz-sim8 (Harmonic), commit fe05174
             src/systems/diff_drive/DiffDrive.{hh,cc}
             src/systems/joint_state_publisher/JointStatePublisher.{hh,cc}
+            src/systems/imu/Imu.cc, src/SdfEntityCreator.cc (sensor types)
             gz-math, branch gz-math7, commit 2392712, src/SpeedLimiter.cc
+            gz-sensors, branch gz-sensors8, commit 6d74c1f
+            src/Sensor.cc, ImuSensor.cc, GpuLidarSensor.cc, CameraSensor.cc
+  Classic sensor plugins, same gazebo_ros_pkgs commit:
+            gazebo_plugins/src/gazebo_ros_imu_sensor.cpp, gazebo_ros_ray_sensor.cpp,
+            gazebo_ros_camera.cpp, gazebo_ros/src/utils.cpp (SensorFrameID),
+            gazebo_ros/include/gazebo_ros/conversions/sensor_msgs.hpp
 
 Two principles:
 
@@ -40,6 +47,7 @@ CHANGED = "changed"  # rewritten with the same meaning
 REVIEW = "review"  # approximated, dropped or uncertain: a human should look
 SKIPPED = "skipped"  # recognised but deliberately not rewritten
 INFO = "info"  # nothing changed; worth knowing
+REQUIRED = "required"  # something another file must provide; migrate does not edit that file
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,11 @@ class PluginEdit:
         self._handled: set = set()
         self._ros = None
         self._new_reads = NEW_READS.get(kb.plugin_key(plugin.get("filename") or ""), frozenset())
+
+    @property
+    def scope(self):
+        """The element this edit may change. The engine verifies that nothing outside it did."""
+        return self.plugin
 
     # Reading -----------------------------------------------------------------
     def children(self, tag: str) -> list:
@@ -107,9 +120,10 @@ class PluginEdit:
         self._handled.add(element)
         self._ros = element
 
-    def bridge_topic(self, topic: str, ros_type: str, gz_type: str, direction: str, comment: str) -> None:
-        """One bridge entry; the gz topic and the ROS topic carry the same name."""
-        self.bridge.append(BridgeEntry(topic, topic, ros_type, gz_type, direction, comment))
+    def bridge_topic(self, topic: str, ros_type: str, gz_type: str, direction: str, comment: str,
+                     gz_topic: str | None = None) -> None:
+        """One bridge entry. The gz topic carries the ROS topic's name unless the sensor dictates another."""
+        self.bridge.append(BridgeEntry(topic, gz_topic or topic, ros_type, gz_type, direction, comment))
         if xmlio.has_substitution(topic) and not any(n.code.endswith(".bridge_expression") for n in self.notes):
             self.note(None, REVIEW, "bridge_expression",
                       f"topic '{topic}' contains a xacro expression. xacro evaluates it in the model file, but "
@@ -131,6 +145,27 @@ class PluginEdit:
                                    else source.newline + line))
         else:
             self.edits.append(Edit(span.end, span.end, f"<{tag}>{_escape(value)}</{tag}>"))
+
+    def append_inside(self, element, lines: list[tuple[int, str]]) -> None:
+        """New lines at the end of ``element``'s body. Each is (extra depth, text)."""
+        source = self.source
+        indent = source.indent(element)
+        first_child = next((c for c in element if isinstance(c.tag, str)), None)
+        child_indent = (source.indent(first_child) if first_child is not None else "") or indent + "  "
+        unit = child_indent[len(indent):] if child_indent.startswith(indent) and len(child_indent) > len(indent) else "  "
+        block = "".join(f"{child_indent}{unit * depth}{text}{source.newline}" for depth, text in lines)
+        if source.is_empty_tag(element):
+            span = source.start_tag(element)
+            opened = source.text[span.start:span.end][:-2].rstrip() + ">"
+            name = source.text[span.start + 1:span.end].split()[0].rstrip("/>")
+            self.edits.append(Edit(span.start, span.end, f"{opened}{source.newline}{block}{indent}</{name}>"))
+            return
+        end_tag = source.end_tag(element)
+        line_start = source.text.rfind("\n", 0, end_tag.start) + 1
+        if source.text[line_start:end_tag.start].strip() == "":
+            self.edits.append(Edit(line_start, line_start, block))
+        else:
+            self.edits.append(Edit(end_tag.start, end_tag.start, f"{source.newline}{block}{indent}"))
 
     # Finishing ---------------------------------------------------------------
     def finish(self) -> None:
@@ -494,6 +529,328 @@ def joint_state_publisher(edit: PluginEdit) -> None:
     edit.finish()
 
 
+# Sensor plugins --------------------------------------------------------------
+# In Classic a sensor published to ROS through a plugin inside <sensor>. In the
+# new Gazebo the sensor publishes by itself: the plugin goes away, and the
+# sensor gains a <topic> and a <gz_frame_id>. Without <gz_frame_id> the new
+# sensor stamps its own name (gz-sensors Sensor.cc), whereas Classic stamped
+# <frame_name> or else the parent link (gazebo_ros utils.cpp, SensorFrameID).
+WORLD_SYSTEMS = {
+    "imu": 'the world must load <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>; '
+           "without it the IMU publishes nothing",
+    "rendering": 'the world must load <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"> '
+                 "with <render_engine>ogre2</render_engine>; lidars and cameras are rendered and publish nothing "
+                 "without it",
+}
+WORLD_SYSTEMS_NOTE = (". A world that lists any system plugin gets only the systems it lists, so it also needs "
+                      "the physics, user-commands and scene-broadcaster systems it relied on by default")
+
+
+class SensorEdit(PluginEdit):
+    """Removes a sensor plugin and configures its enclosing <sensor> instead."""
+
+    def __init__(self, plugin, source: SourceMap, code: str):
+        super().__init__(plugin, source, code)
+        self.sensor = enclosing_sensor(plugin)
+        self._lines: list[tuple[int, str]] = []
+
+    @property
+    def scope(self):
+        return self.sensor
+
+    def put(self, text: str, depth: int = 0) -> None:
+        """A line to put in the sensor where the plugin used to be."""
+        self._lines.append((depth, text))
+
+    def consume(self, *tags: str) -> None:
+        """Mark parameters as dealt with; the plugin is removed whole."""
+        for tag in tags:
+            self._handled.update(self.children(tag))
+
+    def set_or_add(self, tag: str, value: str) -> None:
+        """Set a direct child of the sensor, reusing the element if the file already has one."""
+        found = [child for child in self.sensor if child.tag == tag]
+        for extra in found[1:]:
+            self.edits.append(self.source.delete(extra))
+        if found and not self.source.is_empty_tag(found[0]):
+            old = xmlio.text_of(found[0])
+            self.set_text(found[0], value)
+            if old != value:
+                self.note(found[0], REVIEW, f"stale_{tag}",
+                          f"the sensor already had <{tag}>{old}</{tag}>. Classic did not use it for ROS; it is "
+                          f"now '{value}', the name the ROS plugin used")
+        else:
+            if found:
+                self.edits.append(self.source.delete(found[0]))
+            self.put(f"<{tag}>{_escape(value)}</{tag}>")
+
+    def frame(self) -> str | None:
+        """The frame id Classic stamped: <frame_name>, else the sensor's parent link."""
+        explicit = self.first("frame_name")
+        if explicit is not None and xmlio.text_of(explicit):
+            return xmlio.text_of(explicit)
+        if explicit is not None:
+            # gazebo_ros SensorFrameID returns <frame_name> whenever the element exists, empty or not.
+            self.note(explicit, REVIEW, "frame",
+                      "<frame_name> is empty, so Classic stamped an empty frame id. The link the sensor is in is "
+                      "written as <gz_frame_id> instead")
+        parent = self.sensor.getparent()
+        while parent is not None:
+            if parent.tag == "link" and parent.get("name"):
+                return parent.get("name")  # SDF: the sensor sits in its link
+            if parent.tag == "gazebo" and parent.get("reference"):
+                return self._urdf_frame(parent.get("reference"))
+            parent = parent.getparent()
+        self.note(None, REVIEW, "frame", "could not work out which frame Classic stamped; add <gz_frame_id> by hand")
+        return None
+
+    def _urdf_frame(self, link: str) -> str:
+        """For a URDF sensor: Classic stamped the link the sensor ended up on after fixed-joint lumping."""
+        root = self.plugin.getroottree().getroot()
+        defined = any(e.get("name") == link for e in root.iter("link"))
+        lumped = _lumped_parent(root, link)
+        if lumped is not None:
+            self.note(None, REVIEW, "frame",
+                      f"no <frame_name>. Classic stamped '{lumped}', not '{link}': '{link}' hangs off '{lumped}' "
+                      f"by fixed joints, and Gazebo merges such links into their parent. '{link}' is written as "
+                      f"<gz_frame_id> because it is where the sensor is; write '{lumped}' instead if something "
+                      "relies on the old frame")
+        elif not defined:
+            self.note(None, REVIEW, "frame",
+                      f"no <frame_name>. Classic stamped the link the sensor ended up on: '{link}', unless '{link}' "
+                      "is attached by a fixed joint defined in another file, in which case Gazebo merged it into "
+                      f"its parent and Classic stamped that. '{link}' is written as <gz_frame_id>")
+        return link
+
+    def require(self, system: str) -> None:
+        self.note(None, REQUIRED, f"world_{system}", WORLD_SYSTEMS[system] + WORLD_SYSTEMS_NOTE, kb.GUIDE)
+
+    def finish(self) -> None:
+        for child in self.plugin:
+            if isinstance(child.tag, str) and child not in self._handled:
+                self.note(child, INFO, "unknown_parameter",
+                          f"<{child.tag}> removed with the plugin: the Classic plugin did not read it")
+        source = self.source
+        indent = source.indent(self.plugin)
+        sensor_indent = source.indent(self.sensor)
+        unit = (indent[len(sensor_indent):] if indent.startswith(sensor_indent) and len(indent) > len(sensor_indent)
+                else "  ")
+        span = source.whole_lines(self.plugin)
+        if span != source.span(self.plugin):
+            block = "".join(f"{indent}{unit * depth}{text}{source.newline}" for depth, text in self._lines)
+        else:
+            block = "".join(text for _, text in self._lines)
+        self.edits.append(Edit(span.start, span.end, block))
+
+
+def enclosing_sensor(plugin):
+    parent = plugin.getparent()
+    while parent is not None and parent.tag != "sensor":
+        parent = parent.getparent()
+    return parent
+
+
+def _lumped_parent(root, link: str) -> str | None:
+    """The link a URDF link is merged into by fixed-joint lumping, if the joints are in this file."""
+    fixed = {}
+    preserved = set()
+    for gazebo in root.iter("gazebo"):
+        for tag in ("preserveFixedJoint", "disableFixedJointLumping"):
+            flag = gazebo.find(tag)
+            if flag is not None and xmlio.text_of(flag).lower() in ("true", "1") and gazebo.get("reference"):
+                preserved.add(gazebo.get("reference"))
+    for joint in root.iter("joint"):
+        parent, child = joint.find("parent"), joint.find("child")
+        if joint.get("type") == "fixed" and parent is not None and child is not None \
+                and joint.get("name") not in preserved:
+            fixed[child.get("link")] = parent.get("link")
+    current, seen = link, set()
+    while current in fixed and current not in seen:
+        seen.add(current)
+        current = fixed[current]
+    if current == link or current is None or xmlio.has_substitution(current):
+        return None
+    return current
+
+
+def _sensor_names(edit: SensorEdit) -> RosNames:
+    names = RosNames(edit)
+    edit._ros = None  # the whole plugin is removed; there is no <ros> block to replace
+    return names
+
+
+def imu_sensor(edit: SensorEdit) -> None:
+    names = _sensor_names(edit)
+    edit.consume("frame_name", "initial_orientation_as_reference")
+    topic = names.resolve("~/out")
+    edit.set_or_add("topic", topic)
+    frame = edit.frame()
+    if frame:
+        edit.set_or_add("gz_frame_id", frame)
+    edit.note(None, CHANGED, "plugin", f"plugin removed; the sensor now publishes on '{topic}', frame '{frame}'")
+
+    as_reference = edit.first("initial_orientation_as_reference")
+    value = xmlio.text_of(as_reference) if as_reference is not None else "false"
+    relative_to_start = value.lower() in ("true", "1")
+    imu = edit.sensor.find("imu")
+    if relative_to_start:
+        edit.note(as_reference, INFO, "orientation",
+                  "orientation stays relative to the starting orientation, which is also the new Gazebo's default")
+    elif imu is not None and imu.find("orientation_reference_frame") is not None:
+        edit.note(None, REVIEW, "orientation",
+                  "the sensor already has <orientation_reference_frame>; it is left as it is. Classic reported "
+                  "orientation relative to the world, so check that it says ENU", kb.GZ_IMU)
+    else:
+        reference = [(0, "<orientation_reference_frame>"), (1, "<localization>ENU</localization>"),
+                     (0, "</orientation_reference_frame>")]
+        if imu is None:
+            edit.put("<imu>")
+            for depth, text in reference:
+                edit.put(text, depth + 1)
+            edit.put("</imu>")
+        else:
+            edit.append_inside(imu, reference)
+        edit.note(None, REVIEW, "orientation",
+                  "Classic reported orientation relative to the world (REP 145). The new Gazebo reports it relative "
+                  "to the sensor's starting orientation unless told otherwise, so <orientation_reference_frame> "
+                  "with ENU localization was added to keep the world reference. If the world sets "
+                  "<spherical_coordinates> with a heading, the new Gazebo turns the reference by that heading; "
+                  "Classic did not"
+                  + (f". <initial_orientation_as_reference> is the expression '{value}': if it evaluates to true, "
+                     "delete the added block" if xmlio.has_substitution(value) else ""), kb.GZ_IMU)
+    edit.bridge_topic(topic, "sensor_msgs/msg/Imu", "gz.msgs.IMU", GZ_TO_ROS, "IMU data")
+    edit.require("imu")
+    names.report_unused()
+    edit.finish()
+
+
+# Exactly the strings Classic compared against (gazebo_ros_ray_sensor.cpp, Load). Anything else was
+# rejected there and the plugin published nothing.
+RAY_OUTPUTS = {"sensor_msgs/LaserScan": "scan", "sensor_msgs/PointCloud2": "cloud"}
+RAY_UNSUPPORTED = {"sensor_msgs/PointCloud", "sensor_msgs/Range"}
+
+
+def ray_sensor(edit: SensorEdit) -> None:
+    names = _sensor_names(edit)
+    edit.consume("frame_name", "output_type", "radiation_type", "min_intensity")
+    output = edit.first("output_type")
+    kind = RAY_OUTPUTS[xmlio.text_of(output)] if output is not None else "cloud"
+    topic = names.resolve("~/out")
+
+    was = edit.sensor.get("type")
+    edit.edits.append(edit.source.set_attributes(edit.sensor, {"type": "gpu_lidar"}))
+    for ray in [child for child in edit.sensor if child.tag == "ray"]:
+        edit.edits.extend(edit.source.rename(ray, "lidar"))
+    edit.note(None, REVIEW if was == "ray" else CHANGED, "gpu_lidar",
+              f'sensor type "{was}" became "gpu_lidar" and <ray> became <lidar>'
+              + ("; the new Gazebo has no CPU lidar, so the rays are now rendered" if was == "ray" else ""),
+              kb.GUIDE)
+    edit.set_or_add("topic", topic)
+    frame = edit.frame()
+    if frame:
+        edit.set_or_add("gz_frame_id", frame)
+
+    if kind == "scan":
+        edit.bridge_topic(topic, "sensor_msgs/msg/LaserScan", "gz.msgs.LaserScan", GZ_TO_ROS, "laser scan")
+    else:
+        edit.bridge_topic(topic, "sensor_msgs/msg/PointCloud2", "gz.msgs.PointCloudPacked", GZ_TO_ROS,
+                          "point cloud; the sensor publishes it on its topic plus /points", gz_topic=f"{topic}/points")
+        edit.note(output, REVIEW, "point_cloud",
+                  f"Classic published a PointCloud2 on '{topic}'"
+                  + (" (its default when <output_type> is absent)" if output is None else "")
+                  + ": one row, only the rays that hit something, fields x, y, z, intensity. The new sensor "
+                  f"publishes on '{topic}/points', which the bridge maps back to '{topic}', a cloud with one row per "
+                  "vertical sample that keeps rays that hit nothing (is_dense false) and adds a 'ring' field. "
+                  "Code that assumes the old layout needs a look")
+
+    intensity = edit.first("min_intensity")
+    if intensity is not None:
+        number = _number(xmlio.text_of(intensity))
+        if kind == "scan":
+            edit.note(intensity, INFO, "min_intensity",
+                      "<min_intensity> removed: Classic applied it only to point clouds, not to LaserScan")
+        elif number is None or number > 0:
+            edit.note(intensity, REVIEW, "min_intensity",
+                      f"<min_intensity>{xmlio.text_of(intensity)}</min_intensity> removed: Classic raised every "
+                      "intensity below it to that value; the new sensor reports intensities unchanged")
+    radiation = edit.first("radiation_type")
+    if radiation is not None:
+        edit.note(radiation, INFO, "radiation_type",
+                  "<radiation_type> removed: Classic used it only for Range output")
+    edit.require("rendering")
+    names.report_unused()
+    edit.finish()
+
+
+# What the ROS 2 Classic camera plugin read to override camera_info (gazebo_ros_camera.cpp, Load).
+CAMERA_INFO_OVERRIDES = ("cx", "cy", "focal_length", "border_crop", "hack_baseline", "rectification_matrix",
+                         "P_fx", "P_cx", "P_fy", "P_cy", "Tx", "Ty")
+
+
+def camera(edit: SensorEdit) -> None:
+    names = _sensor_names(edit)
+    edit.consume("frame_name", "camera_name", "triggered", *CAMERA_INFO_OVERRIDES)
+    name_element = edit.first("camera_name")
+    camera_name = xmlio.text_of(name_element) if name_element is not None else edit.sensor.get("name", "")
+    image = names.resolve(f"{camera_name}/image_raw")
+    info = names.resolve(f"{camera_name}/camera_info")
+    edit.set_or_add("topic", image)
+    frame = edit.frame()
+    if frame:
+        edit.set_or_add("gz_frame_id", frame)
+
+    # The new camera derives its camera_info topic from the image topic (gz-sensors CameraSensor.cc,
+    # AdvertiseInfo). It is written out only when that derivation would give another name.
+    derived = "/" + "/".join(part for part in image.split("/")[:-1] if part) + "/camera_info"
+    body = edit.sensor.find("camera")
+    existing = body.find("camera_info_topic") if body is not None else None
+    if existing is not None and not edit.source.is_empty_tag(existing):
+        if xmlio.text_of(existing) != info:
+            edit.set_text(existing, info)
+    elif derived.replace("//", "/") != "/" + info.lstrip("/"):
+        line = f"<camera_info_topic>{_escape(info)}</camera_info_topic>"
+        if body is not None:
+            edit.append_inside(body, [(0, line)])
+        else:
+            edit.put("<camera>")
+            edit.put(line, 1)
+            edit.put("</camera>")
+    edit.note(None, CHANGED, "plugin",
+              f"plugin removed; the sensor now publishes images on '{image}' and camera info on '{info}', "
+              f"frame '{frame}'")
+
+    overrides = [element for tag in CAMERA_INFO_OVERRIDES for element in edit.children(tag)]
+    if overrides:
+        edit.note(overrides[0], REVIEW, "camera_info",
+                  "camera_info values given to the plugin ("
+                  + ", ".join(sorted({element.tag for element in overrides}))
+                  + ") were removed. Classic reported them without changing the rendered image; the new camera "
+                  "computes camera_info from the sensor's <lens> and <distortion>")
+    else:
+        edit.note(None, INFO, "camera_info",
+                  "camera_info's principal point moves by half a pixel: Classic reported ((width+1)/2, "
+                  "(height+1)/2), the new camera reports (width/2, height/2)")
+    triggered = edit.first("triggered")
+    if triggered is not None and xmlio.text_of(triggered).lower() not in ("false", "0"):
+        edit.note(triggered, REVIEW, "triggered",
+                  "<triggered> removed: Classic captured only on request; the new camera captures continuously "
+                  "unless the sensor itself is configured as triggered", kb.COMPARISON)
+    edit.bridge_topic(image, "sensor_msgs/msg/Image", "gz.msgs.Image", GZ_TO_ROS,
+                      "camera images, raw only; Classic also offered image_transport's compressed topics, "
+                      "which ros_gz_image's image_bridge provides")
+    edit.bridge_topic(info, "sensor_msgs/msg/CameraInfo", "gz.msgs.CameraInfo", GZ_TO_ROS, "camera calibration")
+    edit.require("rendering")
+    names.report_unused()
+    edit.finish()
+
+
+SENSOR_TYPES = {
+    "gazebo_ros_imu_sensor": ("imu",),
+    "gazebo_ros_ray_sensor": ("ray", "gpu_ray"),
+    "gazebo_ros_camera": ("camera",),
+}
+
+
 # What each plugin reads -------------------------------------------------------
 # Elements the new plugin reads (gz-sim, branch gz-sim8, commit fe05174: every Get<>, HasElement and
 # FindElement in DiffDrive.cc and JointStatePublisher.cc). One of these left over in a Classic plugin
@@ -516,7 +873,12 @@ VALUE_TAGS = {
         "publish_odom", "publish_wheel_tf", "publish_odom_tf", "covariance_x", "covariance_y", "covariance_yaw",
         "command_topic", "odometry_topic"}),
     "gazebo_ros_joint_state_publisher": frozenset({"update_rate", "joint_name"}),
+    "gazebo_ros_imu_sensor": frozenset({"frame_name", "initial_orientation_as_reference"}),
+    "gazebo_ros_ray_sensor": frozenset({"frame_name", "output_type", "min_intensity", "radiation_type"}),
+    "gazebo_ros_camera": frozenset({"frame_name", "camera_name", "triggered", *CAMERA_INFO_OVERRIDES}),
 }
+# Children of <sensor> that a sensor rewrite reads or sets.
+_SENSOR_VALUE_TAGS = frozenset({"topic", "gz_frame_id"})
 _ROS_VALUE_TAGS = frozenset({"namespace", "remapping", "argument"})
 
 
@@ -552,10 +914,55 @@ def blocker(plugin) -> str | None:
                              [xmlio.text_of(e) for e in ros.findall("remapping")])
         if rule is not None:
             return f"the remapping rule '{rule}' uses wildcards, which classic2gz does not model"
+    if key in SENSOR_TYPES:
+        return _sensor_blocker(plugin, key)
+    return None
+
+
+def _sensor_blocker(plugin, key: str) -> str | None:
+    sensor = enclosing_sensor(plugin)
+    if sensor is None:
+        return "it is not inside a <sensor>"
+    sensor_type = sensor.get("type", "")
+    if xmlio.has_substitution(sensor_type):
+        return f'its sensor type "{sensor_type}" is a xacro expression'
+    if sensor_type not in SENSOR_TYPES[key]:
+        return (f'it is attached to a sensor of type "{sensor_type}"; only '
+                + " and ".join(f'"{t}"' for t in SENSOR_TYPES[key]) + " are rewritten")
+    others = [p for p in sensor.iter("plugin") if p is not plugin and kb.plugin_key(p.get("filename") or "") in SENSOR_TYPES]
+    if others:
+        return "its sensor holds another ROS sensor plugin; a sensor with two is left for a person to sort out"
+    for node in sensor.iterdescendants():
+        if isinstance(node, etree._Entity):
+            return f"its sensor uses the entity reference {node.text}, which classic2gz does not expand"
+        if isinstance(node.tag, str) and "xacro" in (etree.QName(node).namespace or ""):
+            return (f"its sensor contains <xacro:{xmlio.local_name(node)}>, so what the sensor holds is only known "
+                    "once xacro has run")
+    for element in sensor:
+        if isinstance(element.tag, str) and element.tag in _SENSOR_VALUE_TAGS and len(element):
+            return f"the sensor's <{element.tag}> contains markup instead of plain text"
+    if key == "gazebo_ros_ray_sensor":
+        output = plugin.find("output_type")
+        if output is not None:
+            value = xmlio.text_of(output)
+            if xmlio.has_substitution(value):
+                return f"its <output_type> '{value}' is a xacro expression"
+            if value in RAY_UNSUPPORTED:
+                return f"its <output_type> {value} has no counterpart in the new Gazebo's lidar"
+            if value not in RAY_OUTPUTS:
+                return (f"Classic rejected its <output_type> '{value}' (it accepts sensor_msgs/LaserScan and "
+                        "sensor_msgs/PointCloud2, spelled exactly so), so the plugin published nothing")
+    if key == "gazebo_ros_camera":
+        name = plugin.find("camera_name")
+        if name is None and not sensor.get("name"):
+            return "neither <camera_name> nor the sensor's name is set, so the Classic topic names are unknown"
     return None
 
 
 TRANSFORMS = {
-    "gazebo_ros_diff_drive": ("plugin.diff_drive", diff_drive),
-    "gazebo_ros_joint_state_publisher": ("plugin.joint_state_publisher", joint_state_publisher),
+    "gazebo_ros_diff_drive": ("plugin.diff_drive", PluginEdit, diff_drive),
+    "gazebo_ros_joint_state_publisher": ("plugin.joint_state_publisher", PluginEdit, joint_state_publisher),
+    "gazebo_ros_imu_sensor": ("plugin.imu_sensor", SensorEdit, imu_sensor),
+    "gazebo_ros_ray_sensor": ("plugin.ray_sensor", SensorEdit, ray_sensor),
+    "gazebo_ros_camera": ("plugin.camera", SensorEdit, camera),
 }

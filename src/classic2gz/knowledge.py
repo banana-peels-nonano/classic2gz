@@ -15,6 +15,7 @@ from classic2gz.findings import Label
 # Sources -----------------------------------------------------------------
 GUIDE = "https://gazebosim.org/docs/harmonic/migrating_gazebo_classic_ros2_packages/"
 COMPARISON = "https://gazebosim.org/docs/harmonic/comparison/"
+GZ_IMU = "https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/systems/imu/Imu.cc"
 PLUGIN_PORTING = "https://gazebosim.org/api/sim/8/migrationplugins.html"
 # Plugin sources, read at these commits. They outrank the guide where the two disagree.
 CLASSIC_DIFF_DRIVE = "https://github.com/ros-simulation/gazebo_ros_pkgs/blob/ros2/gazebo_plugins/src/gazebo_ros_diff_drive.cpp"
@@ -119,8 +120,8 @@ PLUGINS: dict[str, PluginRule] = {
     "gazebo_ros_imu_sensor": PluginRule(
         code="plugin.imu_sensor",
         label=Label.AUTO,
-        action="plugin is removed and the sensor gets a <topic>; the world must load gz-sim-imu-system; "
-        "the topic needs a ros_gz_bridge entry",
+        action="plugin is removed; the sensor gets <topic>, <gz_frame_id> and a world orientation reference; "
+        "the world must load gz-sim-imu-system; the topic needs a ros_gz_bridge entry",
         doc=GUIDE,
     ),
     "gazebo_ros_ray_sensor": PluginRule(
@@ -130,20 +131,24 @@ PLUGINS: dict[str, PluginRule] = {
         "frame_name becomes <gz_frame_id>; the world must load gz-sim-sensors-system",
         doc=GUIDE,
         lossy=(
-            LossyParam(
-                "output_type",
-                "only the sensor_msgs/LaserScan mapping is automated; other output types need a different bridge entry",
-                unless=("sensor_msgs/laserscan", "sensor_msgs/msg/laserscan"),
-            ),
+            LossyParam("min_intensity", "no equivalent: Classic raised point-cloud intensities below it to it; "
+                       "the new sensor reports them unchanged", unless=("0", "0.0")),
         ),
     ),
     "gazebo_ros_camera": PluginRule(
         code="plugin.camera",
         label=Label.AUTO,
-        action="plugin is removed; the sensor gets <topic> and <gz_frame_id>, the camera gets "
-        "<camera_info_topic>; images go through ros_gz_image, camera_info through ros_gz_bridge",
+        action="plugin is removed; the sensor gets <topic> and <gz_frame_id>, and <camera_info_topic> where "
+        "needed; images and camera_info go through ros_gz_bridge",
         doc=GUIDE,
-        lossy=(LossyParam("hack_baseline", "no equivalent found; it will be dropped"),),
+        lossy=(
+            *(LossyParam(tag, "a camera_info override; the new camera computes camera_info from the sensor's "
+                         "<lens> and <distortion>, so it is dropped")
+              for tag in ("cx", "cy", "focal_length", "border_crop", "hack_baseline", "rectification_matrix",
+                          "P_fx", "P_cx", "P_fy", "P_cy", "Tx", "Ty")),
+            LossyParam("triggered", "triggered capture is not carried over; the new camera captures continuously "
+                       "unless the sensor is configured as triggered", only_if=("true", "1")),
+        ),
     ),
     "gazebo_ros2_control": PluginRule(
         code="plugin.ros2_control",
@@ -184,7 +189,9 @@ CLASSIC_BUILTIN_PLUGINS = frozenset(
 # Sensor types ------------------------------------------------------------
 # Only 'ray' is listed: it is the one type the official guide states is unsupported.
 SENSOR_TYPES: dict[str, tuple[Label, str, str]] = {
-    "ray": (Label.AUTO, "sensor type 'ray' is not supported; becomes 'gpu_lidar' with <lidar> instead of <ray>", GUIDE),
+    "ray": (Label.ASSISTED, ("sensor type 'ray' is not supported; it becomes 'gpu_lidar' with <lidar> instead of "
+                             "<ray>. migrate changes it together with a gazebo_ros_ray_sensor plugin; without one, "
+                             "by hand"), GUIDE),
 }
 
 

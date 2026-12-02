@@ -1,4 +1,4 @@
-"""`classic2gz migrate`: the two supported plugins, the engine's guarantees, and the command line."""
+"""`classic2gz migrate`: the drive plugins, the engine's guarantees, and the command line. Sensors: test_sensors.py."""
 
 import difflib
 import re
@@ -51,6 +51,15 @@ def topics(result) -> set:
     return {(e.ros_topic, e.ros_type, e.gz_type, e.direction) for e in result.bridge}
 
 
+def sensors(text: str) -> dict:
+    """{sensor name: (type, topic, gz_frame_id)} for every sensor in the document."""
+    root = xmlio.parse_text(text)
+    return {
+        s.get("name"): (s.get("type"), xmlio.text_of(s.find("topic")) or None, xmlio.text_of(s.find("gz_frame_id")) or None)
+        for s in root.iter("sensor")
+    }
+
+
 def codes(result, level=None) -> list:
     return sorted(n.code for n in result.notes if level is None or n.level == level)
 
@@ -58,7 +67,7 @@ def codes(result, level=None) -> list:
 # The reference case: a real robot ---------------------------------------------
 def test_turtlebot3_waffle_is_migrated_as_the_plugin_sources_require():
     result = migrate_file(TURTLEBOT3)
-    assert result.plugins_rewritten == 2
+    assert result.plugins_rewritten == 5
 
     # Deliberate differences from ROBOTIS's own hand migration (their jazzy branch), each
     # backed by the plugin source: <odom_publish_frequency> is the name gz-sim reads (theirs,
@@ -83,30 +92,56 @@ def test_turtlebot3_waffle_is_migrated_as_the_plugin_sources_require():
         "update_rate": ["30"],
         "joint_name": ["wheel_left_joint", "wheel_right_joint"],
     }
+    # Sensors: topics as Classic's plugin nodes named them (~/out remapped to imu and scan; the camera's
+    # topics under its sensor name), frames from <frame_name> or else the link the sensor is in.
+    assert sensors(result.migrated) == {
+        "tb3_imu": ("imu", "imu", "imu_link"),
+        "hls_lfcd_lds": ("gpu_lidar", "scan", "base_scan"),
+        "camera": ("camera", "camera/image_raw", "camera_rgb_frame"),
+    }
+    root = xmlio.parse_text(result.migrated)
+    assert not [p.get("filename") for p in root.iter("plugin") if "gazebo_ros" in p.get("filename", "")]
+    assert root.find(".//sensor[@name='hls_lfcd_lds']/lidar") is not None
+    assert root.find(".//sensor[@name='hls_lfcd_lds']/ray") is None
+    assert xmlio.text_of(root.find(".//sensor[@name='tb3_imu']/imu/orientation_reference_frame/localization")) == "ENU"
+    assert root.find(".//sensor[@name='camera']/camera/camera_info_topic") is None  # derived name already right
     assert topics(result) == {
         ("cmd_vel", "geometry_msgs/msg/Twist", "gz.msgs.Twist", "ROS_TO_GZ"),
         ("odom", "nav_msgs/msg/Odometry", "gz.msgs.Odometry", "GZ_TO_ROS"),
         ("/tf", "tf2_msgs/msg/TFMessage", "gz.msgs.Pose_V", "GZ_TO_ROS"),
         ("joint_states", "sensor_msgs/msg/JointState", "gz.msgs.Model", "GZ_TO_ROS"),
+        ("imu", "sensor_msgs/msg/Imu", "gz.msgs.IMU", "GZ_TO_ROS"),
+        ("scan", "sensor_msgs/msg/LaserScan", "gz.msgs.LaserScan", "GZ_TO_ROS"),
+        ("camera/image_raw", "sensor_msgs/msg/Image", "gz.msgs.Image", "GZ_TO_ROS"),
+        ("camera/camera_info", "sensor_msgs/msg/CameraInfo", "gz.msgs.CameraInfo", "GZ_TO_ROS"),
     }
     assert codes(result, "review") == [
         "plugin.diff_drive.max_wheel_acceleration",
         "plugin.diff_drive.max_wheel_torque",
         "plugin.diff_drive.odometry_source",
+        "plugin.imu_sensor.orientation",
+        "plugin.ray_sensor.gpu_lidar",
+    ]
+    # One requirement per world system, however many sensors need it.
+    assert sorted(n.text.split(";")[0] for n in result.notes if n.level == "required") == [
+        'the world must load <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>',
+        ('the world must load <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"> '
+         "with <render_engine>ogre2</render_engine>"),
     ]
 
 
-def test_only_lines_inside_the_two_plugins_change():
+def test_only_lines_inside_the_rewritten_elements_change():
     result = migrate_file(TURTLEBOT3)
     before = result.original.splitlines()
-    plugin_lines = set()
-    for match in re.finditer(r"<plugin[^>]*libgazebo_ros_(?:diff_drive|joint_state_publisher).*?</plugin>", result.original, re.DOTALL):
+    allowed = set()
+    pattern = r"<plugin[^>]*libgazebo_ros_(?:diff_drive|joint_state_publisher).*?</plugin>|<sensor.*?</sensor>"
+    for match in re.finditer(pattern, result.original, re.DOTALL):
         first = result.original.count("\n", 0, match.start())
-        plugin_lines.update(range(first, first + match.group(0).count("\n") + 1))
+        allowed.update(range(first, first + match.group(0).count("\n") + 1))
     matcher = difflib.SequenceMatcher(None, before, result.migrated.splitlines(), autojunk=False)
     touched = {line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag != "equal" for line in range(i1, max(i2, i1 + 1))}
-    assert touched and touched <= plugin_lines
-    assert len(before) == 536 and len(touched) <= 30  # more than 500 lines are byte-identical
+    assert touched and touched <= allowed
+    assert len(before) == 536 and len(touched) <= 60  # the other 470-odd lines are byte-identical
 
 
 def test_migrating_twice_changes_nothing_more():
@@ -115,11 +150,10 @@ def test_migrating_twice_changes_nothing_more():
     assert not twice.changed and twice.plugins_rewritten == 0 and twice.bridge == []
 
 
-def test_scan_agrees_that_the_migrated_plugins_are_gone(tmp_path):
+def test_the_migrated_robot_scans_clean(tmp_path):
     (tmp_path / "model.sdf").write_text(migrate_file(TURTLEBOT3).migrated)
-    remaining = {f.code for f in scan_path(tmp_path).items}
-    assert not any(code.startswith(("plugin.diff_drive", "plugin.joint_state_publisher")) for code in remaining)
-    assert remaining == {"plugin.imu_sensor", "plugin.ray_sensor", "plugin.camera"}  # not supported yet
+    result = scan_path(tmp_path)
+    assert result.items == [] and result.status.value == "clean"
 
 
 # Behaviour is preserved, not spelling ----------------------------------------------
@@ -318,26 +352,26 @@ def test_malformed_and_undecodable_files_are_refused(tmp_path):
 
 
 def test_an_edit_outside_the_plugin_is_caught_before_anything_is_returned(monkeypatch):
-    code, real = engine.TRANSFORMS["gazebo_ros_diff_drive"]
+    code, edit_class, real = engine.TRANSFORMS["gazebo_ros_diff_drive"]
 
     def sloppy(edit):
         real(edit)
         link = edit.plugin.getroottree().getroot().find("link")
         edit.edits.extend(edit.source.rename(link, "lnk"))  # a bug: touches an element it does not own
 
-    monkeypatch.setitem(engine.TRANSFORMS, "gazebo_ros_diff_drive", (code, sloppy))
-    with pytest.raises(MigrationRefused, match="outside the rewritten plugins"):
+    monkeypatch.setitem(engine.TRANSFORMS, "gazebo_ros_diff_drive", (code, edit_class, sloppy))
+    with pytest.raises(MigrationRefused, match="outside the rewritten elements"):
         migrate_text(urdf('<link name="base"/>' + diff_drive("")[diff_drive("").index("<gazebo>"):].replace("</robot>", "")))
 
 
 def test_a_transform_that_breaks_the_xml_is_caught(monkeypatch):
-    code, real = engine.TRANSFORMS["gazebo_ros_diff_drive"]
+    code, edit_class, real = engine.TRANSFORMS["gazebo_ros_diff_drive"]
 
     def broken(edit):
         real(edit)
         edit.edits.append(engine.Edit(0, 0, "<oops>"))
 
-    monkeypatch.setitem(engine.TRANSFORMS, "gazebo_ros_diff_drive", (code, broken))
+    monkeypatch.setitem(engine.TRANSFORMS, "gazebo_ros_diff_drive", (code, edit_class, broken))
     with pytest.raises(MigrationRefused, match="internal consistency check failed"):
         migrate_text(diff_drive(""))
 

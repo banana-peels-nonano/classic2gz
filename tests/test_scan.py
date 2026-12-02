@@ -41,10 +41,10 @@ EXPECTED_CLASSIC = {
     ("urdf/robot.urdf.xacro", "plugin.dynamic", "unresolved"),  # filename is a xacro expression
     ("urdf/robot.urdf.xacro", "plugin.ros2_control", "assisted"),
     ("urdf/robot.urdf.xacro", "ros2_control.hardware", "assisted"),
-    ("urdf/robot.urdf.xacro", "plugin.ray_sensor", "assisted"),  # known mapping, but migrate has no rewrite yet
-    ("urdf/robot.urdf.xacro", "plugin.ray_sensor.output_type", "assisted"),
-    ("urdf/robot.urdf.xacro", "sensor.ray", "assisted"),
-    ("urdf/robot.urdf.xacro", "plugin.camera", "assisted"),  # both the plain and the depth camera
+    ("urdf/robot.urdf.xacro", "plugin.ray_sensor", "auto"),  # LaserScan and PointCloud2 are both rewritten
+    ("urdf/robot.urdf.xacro", "sensor.ray", "assisted"),  # the lidar without a ROS plugin: migrate leaves it
+    ("urdf/robot.urdf.xacro", "plugin.camera", "auto"),  # type="camera"
+    ("urdf/robot.urdf.xacro", "plugin.camera", "assisted"),  # type="depth": not rewritten
     ("urdf/wheel.xacro", "plugin.unmapped", "manual"),  # inside a macro body
     ("urdf/wheel.xacro", "xacro.unevaluated", "unresolved"),  # sensor type="${sensor_type}"
 }
@@ -59,7 +59,7 @@ def test_classic_package_reports_exactly_the_expected_items():
     assert triples(result) == EXPECTED_CLASSIC
     assert result.status is Status.FINDINGS
     assert not result.complete  # three items could not be decided
-    assert result.counts() == {"auto": 2, "assisted": 22, "manual": 8, "unresolved": 3, "ignored": 0}
+    assert result.counts() == {"auto": 5, "assisted": 18, "manual": 8, "unresolved": 3, "ignored": 0}
 
 
 def test_counts_of_repeated_findings():
@@ -70,7 +70,7 @@ def test_counts_of_repeated_findings():
     assert by_code["package.dependency"] == 3
     assert by_code["plugin.ray_sensor"] == 2
     assert by_code["sensor.ray"] == 1  # only the sensor without a ray plugin
-    assert by_code["plugin.ray_sensor.output_type"] == 1  # PointCloud2 only, not LaserScan
+    assert "plugin.ray_sensor.output_type" not in by_code  # both output types are rewritten now
     assert by_code["cpp.classic_api"] == 1  # reported once per file
     assert by_code["cmake.gazebo_ros"] == 1  # the commented-out line is ignored
     assert by_code["plugin.unmapped"] == 3

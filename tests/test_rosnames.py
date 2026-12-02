@@ -32,7 +32,7 @@ def test_resolution_matches_what_rcl_recorded(case):
 
 
 def test_the_recorded_table_covers_the_forms_that_were_once_wrong():
-    """Each of these was resolved incorrectly before the audit of November 2026."""
+    """Each of these was once resolved incorrectly; the table pins them down."""
     by_key = {(c["namespace"], tuple(c["arguments"]), tuple(c["remappings"])): c["resolved"] for c in RECORDED}
     assert by_key[("", (), ("~/cmd_vel:=cmd_nav",))]["cmd_vel"] == "/cmd_vel"  # a private rule does not match
     assert by_key[("/tb3", (), ("/cmd_vel:=cmd_nav",))]["cmd_vel"] == "/tb3/cmd_vel"  # nor an absolute one here

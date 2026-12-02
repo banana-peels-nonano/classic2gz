@@ -1,4 +1,4 @@
-"""Regression tests from the independent audit of `migrate` (November 2026).
+"""Regression tests for defects found by testing `migrate` against rcl, the simulator and hostile inputs.
 
 Each test is named after the defect it pins down. Those marked "seen in the simulator" were first
 observed as wrong behaviour of a running Gazebo Sim 8.15 with ros_gz_bridge, not merely as wrong text.
@@ -64,7 +64,7 @@ def test_every_parameter_the_rewrite_places_is_one_the_new_plugin_reads():
     result = migrate_text(SIM_WORLD.read_text())
     assert set(parameters(result.migrated, DIFF_DRIVE)) <= NEW_READS["gazebo_ros_diff_drive"]
     assert set(parameters(result.migrated, JOINT_STATES)) <= NEW_READS["gazebo_ros_joint_state_publisher"]
-    assert set(TRANSFORMS) == set(NEW_READS) == set(VALUE_TAGS)
+    assert set(TRANSFORMS) == set(VALUE_TAGS) and set(NEW_READS) <= set(TRANSFORMS)
 
 
 # ROS name resolution (details in test_rosnames.py) ------------------------------------------------
@@ -183,7 +183,7 @@ def test_lost_covariance_defaults_are_mentioned():
 # scan and migrate must agree -----------------------------------------------------------------------
 CONDITIONAL = urdf('<xacro:if value="${classic}"><gazebo><plugin name="dd" filename="libgazebo_ros_diff_drive.so"/>'
                    "</gazebo></xacro:if>")
-SENSOR = urdf('<gazebo reference="l"><sensor name="s" type="imu"><plugin name="i" filename="libgazebo_ros_imu_sensor.so"/>'
+SENSOR = urdf('<gazebo reference="l"><sensor name="s" type="depth"><plugin name="i" filename="libgazebo_ros_camera.so"/>'
               "</sensor></gazebo>")
 
 
@@ -205,7 +205,7 @@ def test_a_blocked_plugin_is_assisted_and_the_reason_is_in_the_report(tree):
 
 def test_plugins_without_a_rewrite_are_not_called_auto(tree):
     root = tree({"robot.urdf.xacro": SENSOR})
-    finding = next(f for f in scan_path(root).items if f.code == "plugin.imu_sensor")
+    finding = next(f for f in scan_path(root).items if f.code == "plugin.camera")
     assert finding.label.value == "assisted" and blocker(xmlio.parse_text(SENSOR).find(".//plugin")) is not None
 
 
@@ -366,7 +366,7 @@ def test_a_change_outside_the_plugin_that_xml_comparison_cannot_see_is_still_ref
 
     tidy = engine._tidy
     monkeypatch.setattr(engine, "_tidy", lambda text, rewritten: tidy(text, rewritten).replace('name="r"', "name='r'"))
-    with pytest.raises(MigrationRefused, match="text outside the rewritten plugins changed"):
+    with pytest.raises(MigrationRefused, match="text outside the rewritten elements changed"):
         migrate_text(diff_drive(""))
 
 

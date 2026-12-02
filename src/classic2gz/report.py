@@ -11,7 +11,7 @@ from classic2gz.bridge import complete
 from classic2gz.bridge import render as render_bridge
 from classic2gz.findings import Finding, ScanResult, Status
 from classic2gz.migrate import MigrationResult
-from classic2gz.transforms import CHANGED, INFO, REVIEW, SKIPPED
+from classic2gz.transforms import CHANGED, INFO, REQUIRED, REVIEW, SKIPPED
 
 SCHEMA_VERSION = 1
 
@@ -132,6 +132,7 @@ def render_json(result: ScanResult) -> str:
 # migrate ---------------------------------------------------------------------
 _NOTE_SECTIONS = (
     (REVIEW, "Review (approximated, removed or uncertain; each needs a human look)"),
+    (REQUIRED, "Needed in other files (migrate does not edit them; without these the rewritten parts stay silent)"),
     (SKIPPED, "Skipped (recognised, deliberately not rewritten)"),
     (CHANGED, "Changed (same meaning, new spelling)"),
     (INFO, "For information"),

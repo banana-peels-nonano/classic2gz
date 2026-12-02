@@ -1,4 +1,4 @@
-"""Regression tests for the six scanner defects found in the review of Batch 1.
+"""Regression tests for six defects found in the first version of the scanner.
 
 Each section states the defect, then pins the corrected behaviour.
 """
@@ -25,7 +25,7 @@ def codes(result):
 
 
 # 1. A namespaced plugin name used to hide the plugin ---------------------------
-#    Batch 1 skipped any custom plugin whose name contained "::".
+#    The first version skipped any custom plugin whose name contained "::".
 def test_classic_plugin_with_namespaced_name_is_reported(tree):
     root = tree({
         "CMakeLists.txt": "add_library(thing SHARED src/thing.cc)\n",
@@ -167,7 +167,7 @@ def test_ignoring_everything_is_clean_but_still_listed(tree, capsys):
 
 
 # 3. Unsupported scopes used to look clean -----------------------------------------
-#    Batch 1 printed "No Gazebo Classic usage found" and exited 0 for a path
+#    The first version printed "No Gazebo Classic usage found" and exited 0 for a path
 #    in which it had inspected nothing.
 @pytest.mark.parametrize("files", [{}, {"README.md": "uses gazebo_ros"}, {"mesh.stl": "solid"}])
 def test_nothing_inspected_is_incomplete_not_clean(tree, files, capsys):
@@ -373,7 +373,7 @@ def test_closed_pipe_keeps_the_scan_exit_code(tree, monkeypatch):
 
 
 # 6. The xacro limitation was described wrongly -----------------------------------------
-#    Batch 1 said plugins inside macros and conditionals "may not be detected".
+#    The first version said plugins inside macros and conditionals "may not be detected".
 #    They are detected. What is not done is evaluation.
 def test_plugins_inside_macros_and_conditionals_are_found_and_marked(tree):
     root = tree({"robot.xacro": urdf(

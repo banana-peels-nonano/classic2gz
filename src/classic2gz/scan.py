@@ -21,7 +21,7 @@ from classic2gz import evidence as ev
 from classic2gz import knowledge as kb
 from classic2gz import xmlio
 from classic2gz.findings import Finding, Label, ScanResult
-from classic2gz.transforms import TRANSFORMS, blocker
+from classic2gz.transforms import blocker
 from classic2gz.walk import Kind, classify, walk
 
 MAX_BYTES = 5 * 1024 * 1024  # larger files are reported, not read
@@ -233,16 +233,6 @@ def _scan_model(root, rel, index: ev.SourceIndex, declared: set[str], result: Sc
         rule = kb.PLUGINS.get(key)
         if rule is not None:
             sensor = _enclosing(plugin, "sensor")
-            sensor_type = sensor.get("type", "") if sensor is not None else ""
-            if key == "gazebo_ros_camera" and sensor_type != "camera":
-                # The official guide only covers plain cameras. Do not promise more.
-                findings.append(
-                    Finding(rel, line, rule.code, Label.ASSISTED, f'{filename} on <sensor type="{sensor_type}">',
-                            'only type="camera" sensors are automated; depth, multi and wide-angle cameras '
-                            "need a different sensor type and bridge entries, see the feature comparison",
-                            kb.COMPARISON, context)
-                )
-                continue
             label, action = rule.label, rule.action
             if label is Label.AUTO:
                 # 'auto' is a promise that `migrate` rewrites this very plugin. Ask the rewriter.
@@ -277,8 +267,6 @@ def _scan_model(root, rel, index: ev.SourceIndex, declared: set[str], result: Sc
         info = kb.SENSOR_TYPES.get(sensor_type)
         if info and sensor not in ray_sensors_with_plugin:
             label, action, doc = info
-            if label is Label.AUTO and "gazebo_ros_ray_sensor" not in TRANSFORMS:
-                label, action = Label.ASSISTED, f"{action}. Not rewritten by migrate yet"
             findings.append(
                 Finding(rel, sensor.sourceline or 0, f"sensor.{sensor_type}", label,
                         f'<sensor type="{sensor_type}">', action, doc, context)
@@ -377,7 +365,8 @@ def _plugin_details(plugin, rule: kb.PluginRule, rel: str, context: str) -> list
         out.append(
             Finding(rel, namespace.sourceline or 0, f"{rule.code}.namespace", Label.ASSISTED,
                     f"<namespace>{xmlio.text_of(namespace)}</namespace>",
-                    "the new plugins take no ROS namespace; apply it to the ros_gz_bridge node or topic names",
+                    "the new plugins take no ROS namespace; migrate writes it into each topic name of a plugin "
+                    "it rewrites, otherwise apply it to the topic names by hand",
                     kb.GUIDE, context)
         )
     return out

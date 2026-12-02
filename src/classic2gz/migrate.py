@@ -4,14 +4,17 @@ The engine is deliberately distrustful of itself. After producing the new
 text it checks, on every run, that:
 
 1. the result is well-formed XML;
-2. it contains the same number of <plugin> elements as before;
-3. every character outside the rewritten plugins is exactly as it was;
-4. with the rewritten plugins removed from both versions, the two documents
+2. every rewritten scope is still there, at the same place, with the same
+   tag. A scope is the element an edit may change: the <plugin> itself for a
+   plugin that stays a plugin, the enclosing <sensor> for a sensor plugin,
+   which is removed and replaced by settings on its sensor;
+3. every character outside the rewritten scopes is exactly as it was;
+4. with the rewritten scopes removed from both versions, the two documents
    are identical as XML.
 
 If any check fails, MigrationRefused is raised and nothing is returned for
 writing. Points 3 and 4 are the guarantee that matters: nothing outside the
-plugins that were meant to change has changed. Point 3 is the stricter one
+elements that were meant to change has changed. Point 3 is the stricter one
 (it also covers comments, quoting and the XML declaration); point 4 checks
 the same thing by an independent route.
 """
@@ -28,7 +31,7 @@ from classic2gz import knowledge as kb
 from classic2gz import xmlio
 from classic2gz.bridge import BridgeEntry
 from classic2gz.source import Edit, SourceMap, SourceMapError, apply_edits
-from classic2gz.transforms import SKIPPED, TRANSFORMS, Note, PluginEdit, blocker
+from classic2gz.transforms import REQUIRED, SKIPPED, TRANSFORMS, Note, blocker
 
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -74,89 +77,133 @@ def migrate_text(text: str, label: str = "<text>") -> MigrationResult:
 
     result = MigrationResult(path=label, original=text, migrated=text)
     edits: list[Edit] = []
-    rewritten: list[int] = []
-    for index, plugin in enumerate(root.iter("plugin")):
+    scopes: list[tuple[int, ...]] = []
+    for plugin in list(root.iter("plugin")):
         filename = plugin.get("filename")
         if filename is None or xmlio.has_substitution(filename):
             continue  # scan reports these; they are never rewritten
         entry = TRANSFORMS.get(kb.plugin_key(filename))
         if entry is None:
             continue
-        code, transform = entry
+        code, edit_class, transform = entry
         line = source.line_of(source.start_tag(plugin).start)
         reason = blocker(plugin)
         if reason is not None:
             result.notes.append(Note(line, SKIPPED, code, f"{filename} was not rewritten: {reason}"))
             continue
-        edit = PluginEdit(plugin, source, code)
+        edit = edit_class(plugin, source, code)
+        address = _address(edit.scope)
+        if any(_nested(address, other) for other in scopes):
+            raise MigrationRefused(f"internal consistency check failed: line {line} lies inside another rewrite")
         transform(edit)
         edits.extend(edit.edits)
         result.notes.extend(edit.notes)
         result.bridge.extend(edit.bridge)
-        rewritten.append(index)
+        scopes.append(address)
 
-    if not rewritten:
+    if not scopes:
         result.bridge = []
         return result
+    scopes.sort()  # document order
     try:
-        result.migrated = _tidy(apply_edits(text, edits), rewritten)
+        result.migrated = _tidy(apply_edits(text, edits), scopes)
     except (SourceMapError, etree.XMLSyntaxError) as exc:
         raise MigrationRefused(f"internal consistency check failed ({exc})") from exc
-    _verify(text, result.migrated, rewritten)
-    result.plugins_rewritten = len(rewritten)
+    _verify(text, result.migrated, scopes)
+    result.plugins_rewritten = len(scopes)
+    result.notes = _unique(result.notes)
     result.notes.sort(key=lambda note: (note.line, note.code))
     return result
+
+
+def _address(element) -> tuple[int, ...]:
+    """Where an element sits: the index among its parent's element children, for each ancestor."""
+    path = []
+    while element.getparent() is not None:
+        parent = element.getparent()
+        path.append([child for child in parent if isinstance(child.tag, str)].index(element))
+        element = parent
+    return tuple(reversed(path))
+
+
+def _resolve(root, address: tuple[int, ...]):
+    element = root
+    for index in address:
+        children = [child for child in element if isinstance(child.tag, str)]
+        if index >= len(children):
+            return None
+        element = children[index]
+    return element
+
+
+def _nested(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
+    shorter = min(len(a), len(b))
+    return a[:shorter] == b[:shorter]
+
+
+def _unique(notes: list[Note]) -> list[Note]:
+    """A requirement on the world file is stated once, however many sensors need it."""
+    seen, kept = set(), []
+    for note in notes:
+        key = (note.level, note.text) if note.level == REQUIRED else id(note)
+        if key not in seen:
+            seen.add(key)
+            kept.append(note)
+    return kept
 
 
 _BLANK_RUN = re.compile(r"(?:[ \t]*\r?\n){2,}")
 
 
-def _tidy(text: str, rewritten: list[int]) -> str:
-    """Removing parameters leaves runs of blank lines inside a rewritten plugin; reduce each to one."""
+def _tidy(text: str, scopes: list[tuple[int, ...]]) -> str:
+    """Removing parameters leaves runs of blank lines inside a rewritten scope; reduce each to one."""
     root = xmlio.parse_text(text)
     source = SourceMap(text, root)
-    plugins = list(root.iter("plugin"))
     edits = []
-    for index in rewritten:
-        span = source.span(plugins[index])
+    for address in scopes:
+        element = _resolve(root, address)
+        if element is None:
+            raise SourceMapError("a rewritten element disappeared")
+        span = source.span(element)
         body = text[span.start:span.end]
         tidied = _BLANK_RUN.sub(lambda match: source.newline * 2 if match.start() else match.group(0), body)
         edits.append(Edit(span.start, span.end, tidied))
     return apply_edits(text, edits)
 
 
-def _verify(before: str, after: str, rewritten: list[int]) -> None:
+def _verify(before: str, after: str, scopes: list[tuple[int, ...]]) -> None:
     try:
         new_root = xmlio.parse_text(after)
     except etree.XMLSyntaxError as exc:
         raise MigrationRefused(f"internal consistency check failed: the result is not well-formed XML ({exc.msg})") from exc
     old_root = xmlio.parse_text(before)
-    old_plugins = list(old_root.iter("plugin"))
-    new_plugins = list(new_root.iter("plugin"))
-    if len(old_plugins) != len(new_plugins):
-        raise MigrationRefused("internal consistency check failed: the number of <plugin> elements changed")
+    old_scopes = [_resolve(old_root, address) for address in scopes]
+    new_scopes = [_resolve(new_root, address) for address in scopes]
+    for old, new in zip(old_scopes, new_scopes, strict=True):
+        if old is None or new is None or old.tag != new.tag:
+            raise MigrationRefused("internal consistency check failed: a rewritten element moved or disappeared")
     try:
-        untouched_before = _outside(before, old_root, [old_plugins[i] for i in rewritten])
-        untouched_after = _outside(after, new_root, [new_plugins[i] for i in rewritten])
+        untouched_before = _outside(before, old_root, old_scopes)
+        untouched_after = _outside(after, new_root, new_scopes)
     except SourceMapError as exc:
         raise MigrationRefused(f"internal consistency check failed ({exc})") from exc
     if untouched_before != untouched_after:
-        raise MigrationRefused("internal consistency check failed: text outside the rewritten plugins changed")
-    for index in rewritten:
-        _detach(old_plugins[index])
-        _detach(new_plugins[index])
+        raise MigrationRefused("internal consistency check failed: text outside the rewritten elements changed")
+    for old, new in zip(old_scopes, new_scopes, strict=True):
+        _detach(old)
+        _detach(new)
     if _canonical(old_root) != _canonical(new_root):
-        raise MigrationRefused("internal consistency check failed: something outside the rewritten plugins changed")
+        raise MigrationRefused("internal consistency check failed: something outside the rewritten elements changed")
 
 
-def _outside(text: str, root, plugins: list) -> list[str]:
-    """The pieces of the text that lie before, between and after the given plugins."""
+def _outside(text: str, root, elements: list) -> list[str]:
+    """The pieces of the text that lie before, between and after the given elements."""
     source = SourceMap(text, root)
     pieces, position = [], 0
-    for plugin in plugins:
-        span = source.span(plugin)
+    for element in elements:
+        span = source.span(element)
         if span.start < position:
-            raise SourceMapError("rewritten plugins overlap")
+            raise SourceMapError("rewritten elements overlap")
         pieces.append(text[position:span.start])
         position = span.end
     pieces.append(text[position:])
