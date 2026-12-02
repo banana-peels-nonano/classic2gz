@@ -106,6 +106,10 @@ How this was checked: by tests on the output, and by running migrated robots in 
 
 Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written, `4` internal error.
 
+## Troubleshooting
+
+- **The simulator runs, but `gz topic -l` lists nothing and the bridge passes no messages.** gz-transport may have picked a network interface on which its discovery traffic is dropped (a firewall, some Wi-Fi networks). For a simulation on one machine, `export GZ_IP=127.0.0.1` before starting anything fixes it. The smoke test sets this itself.
+
 ## Known limits
 
 - Line-based matching can miss a package name built from variables, and can match text inside a Python docstring.

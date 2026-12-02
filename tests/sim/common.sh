@@ -29,6 +29,10 @@ command -v classic2gz >/dev/null 2>&1 || { echo "classic2gz not found; install i
 
 # Private gz-transport partition and ROS domain: nothing else running on this machine can interfere.
 export GZ_PARTITION="classic2gz_smoke_$$"
+# Everything in this test runs on this machine, so gz-transport is pinned to loopback. Left to choose an
+# interface itself, it can pick one on which its discovery traffic never arrives (a firewall, or a Wi-Fi
+# network that drops it): the simulator then runs, but no other process sees its topics. Seen on 2 Dec 2026.
+export GZ_IP="${GZ_IP:-127.0.0.1}"
 export ROS_DOMAIN_ID=$(( 100 + $$ % 100 ))
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
