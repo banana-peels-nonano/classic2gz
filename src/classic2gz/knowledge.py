@@ -190,8 +190,8 @@ CLASSIC_BUILTIN_PLUGINS = frozenset(
 # Only 'ray' is listed: it is the one type the official guide states is unsupported.
 SENSOR_TYPES: dict[str, tuple[Label, str, str]] = {
     "ray": (Label.ASSISTED, ("sensor type 'ray' is not supported; it becomes 'gpu_lidar' with <lidar> instead of "
-                             "<ray>. migrate changes it together with a gazebo_ros_ray_sensor plugin; without one, "
-                             "by hand"), GUIDE),
+                             "<ray>, which sees visual shapes where Classic's rays hit collision shapes. migrate changes "
+                             "it together with a gazebo_ros_ray_sensor plugin; without one, by hand"), GUIDE),
 }
 
 

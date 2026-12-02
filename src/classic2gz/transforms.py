@@ -305,6 +305,18 @@ def negate(value: str) -> str | None:
     return f"${{-({inner})}}" if inner is not None else None
 
 
+def _spin_limit(acceleration: str, separation: str) -> str | None:
+    """2 x acceleration / separation, as a number or a xacro expression; None when it cannot be written."""
+    a, s = _number(acceleration), _number(separation)
+    if a is not None and s is not None:
+        return _plain(round(2 * a / s, 6)) if a > 0 and s > 0 else None
+    a_text = acceleration.strip() if a is not None else _expression(acceleration)
+    s_text = separation.strip() if s is not None else _expression(separation)
+    if a_text is None or s_text is None:
+        return None
+    return f"${{2 * ({a_text}) / ({s_text})}}"
+
+
 def _flag(edit: PluginEdit, tag: str) -> bool | None:
     """An SDF boolean as Classic read it: absent means false. None when it is a xacro expression."""
     element = edit.first(tag)
@@ -394,22 +406,40 @@ def diff_drive(edit: PluginEdit) -> None:
             edit.drop(acceleration)
             edit.note(acceleration, CHANGED, "max_wheel_acceleration", "removed: 0 meant no limit in Classic too")
         else:
+            # Classic limited each wheel's rim speed. Spinning on the spot at angular acceleration a moves each
+            # rim at a * separation / 2, so 2 x limit / separation reproduces Classic exactly there; driving
+            # straight it changes nothing. On an arc the two limits add up, so one wheel can reach twice
+            # Classic's limit; without an angular limit nothing bounds it at all.
+            # Measured on 2 Dec 2026 against Classic 11.10.2: a 0.3 m robot with a 1.0 limit reached
+            # 0.333 rad/s one 0.05 s step into a turn, which is 6.67 rad/s^2 = 2 x 1.0 / 0.3.
             edit.rename(acceleration, "max_linear_acceleration")
             lower = negate(value)
-            if lower is not None:
-                edit.add_after(acceleration, "min_linear_acceleration", lower)
-            edit.note(acceleration, REVIEW, "max_wheel_acceleration",
-                      "became <max_linear_acceleration> with the same value"
-                      + (f" and <min_linear_acceleration>{lower}</min_linear_acceleration>" if lower is not None
+            spin = _spin_limit(value, xmlio.text_of(separation) if separation is not None else "0.34")
+            spin_lower = negate(spin) if spin is not None else None
+            added = [("min_linear_acceleration", lower)] if lower is not None else []
+            if spin is not None and spin_lower is not None:
+                added += [("max_angular_acceleration", spin), ("min_angular_acceleration", spin_lower)]
+            for tag, text in added:  # all go below the renamed line, in this order
+                edit.add_after(acceleration, tag, text)
+            parts = ["became <max_linear_acceleration> with the same value"]
+            parts.append(f" and <min_linear_acceleration>{lower}</min_linear_acceleration>" if lower is not None
                          else "; add <min_linear_acceleration> by hand, since braking is otherwise unlimited")
-                      + ". Classic limited each wheel's rim speed; this limits the vehicle's forward speed, which "
-                      "is the same when driving straight. Turning is no longer limited at all: add "
-                      "<max_angular_acceleration> and <min_angular_acceleration> if that matters "
-                      "(2 x limit / wheel separation matches Classic when turning on the spot)"
-                      + ("" if number is not None else
-                         ". The value is an expression: if it evaluates to 0, which meant no limit in Classic, "
-                         "delete both lines, because the new plugin treats 0 as a limit and the robot will not move"),
-                      kb.CLASSIC_DIFF_DRIVE)
+            if spin is not None and spin_lower is not None:
+                parts.append(f". Classic limited each wheel's rim speed, so turning was limited too: "
+                             f"<max_angular_acceleration>{spin}</max_angular_acceleration> and its negative were "
+                             "written (2 x limit / wheel separation). That matches Classic when driving straight or "
+                             "turning on the spot; on an arc one wheel can accelerate up to twice as hard as Classic "
+                             "allowed")
+            else:
+                parts.append(". Classic limited each wheel's rim speed; this limits the vehicle's forward speed, "
+                             "which is the same when driving straight. Turning is no longer limited at all: add "
+                             "<max_angular_acceleration> and <min_angular_acceleration> if that matters "
+                             "(2 x limit / wheel separation matches Classic when turning on the spot)")
+            if number is None:
+                parts.append(". The value is an expression: if it evaluates to 0, which meant no limit in Classic, "
+                             "delete the acceleration lines, because the new plugin treats 0 as a limit and the "
+                             "robot will not move")
+            edit.note(acceleration, REVIEW, "max_wheel_acceleration", "".join(parts), kb.CLASSIC_DIFF_DRIVE)
 
     publishes_odom = _flag(edit, "publish_odom")
     publishes_tf = _flag(edit, "publish_odom_tf")
@@ -525,6 +555,9 @@ def joint_state_publisher(edit: PluginEdit) -> None:
     edit.add("topic", topic)
     edit.bridge_topic(topic, "sensor_msgs/msg/JointState", "gz.msgs.Model", GZ_TO_ROS,
                                    "joint states")
+    edit.note(None, INFO, "effort",
+              "messages now carry effort (the joint force) as well as position and velocity; Classic left "
+              "effort empty", kb.GZ_JOINT_STATES)
     names.report_unused()
     edit.finish()
 
@@ -743,7 +776,9 @@ def ray_sensor(edit: SensorEdit) -> None:
         edit.edits.extend(edit.source.rename(ray, "lidar"))
     edit.note(None, REVIEW if was == "ray" else CHANGED, "gpu_lidar",
               f'sensor type "{was}" became "gpu_lidar" and <ray> became <lidar>'
-              + ("; the new Gazebo has no CPU lidar, so the rays are now rendered" if was == "ray" else ""),
+              + ("; the new Gazebo has no CPU lidar, so the rays are now rendered: Classic's rays hit collision "
+                 "shapes, the robot's own included, while gpu_lidar sees visual shapes, so readings change wherever "
+                 "the two differ" if was == "ray" else ""),
               kb.GUIDE)
     edit.set_or_add("topic", topic)
     frame = edit.frame()

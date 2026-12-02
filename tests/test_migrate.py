@@ -84,6 +84,8 @@ def test_turtlebot3_waffle_is_migrated_as_the_plugin_sources_require():
         "wheel_radius": ["0.033"],
         "max_linear_acceleration": ["1.0"],
         "min_linear_acceleration": ["-1.0"],
+        "max_angular_acceleration": ["6.968641"],  # 2 x 1.0 / 0.287: Classic's wheel limit while turning
+        "min_angular_acceleration": ["-6.968641"],
         "frame_id": ["odom"],
         "child_frame_id": ["base_footprint"],
     }
@@ -174,6 +176,13 @@ def test_classic_defaults_are_written_out_because_the_new_defaults_differ():
     }
 
 
+def test_the_report_says_joint_states_now_carry_effort():
+    # Measured on 2 Dec 2026: Classic 11.10.2 with gazebo_ros 3.9.0 sent an empty effort array,
+    # gz-sim 8 through ros_gz_bridge sent one value per joint.
+    result = migrate_text(MINIMAL)
+    assert any(code.endswith("joint_state_publisher.effort") for code in codes(result, "info"))
+
+
 def test_odometry_is_not_bridged_when_classic_was_not_publishing_it():
     result = migrate_text(MINIMAL)  # publish_odom and publish_odom_tf default to false in Classic
     assert {entry.ros_topic for entry in result.bridge} == {"cmd_vel", "joint_states"}
@@ -253,6 +262,29 @@ def test_an_acceleration_limit_of_zero_means_none_in_both():
     assert codes(result, "review") == [TORQUE]
 
 
+def test_turning_is_limited_as_classic_limited_each_wheel():
+    # Measured on 2 Dec 2026 in Classic 11.10.2: separation 0.3, limit 1.0, a turn command reached
+    # 0.333 rad/s after one 0.05 s step: 6.67 rad/s^2, which is 2 x 1.0 / 0.3.
+    result = migrate_text(diff_drive("<wheel_separation>0.3</wheel_separation>"
+                                     "<max_wheel_acceleration>1.0</max_wheel_acceleration>"))
+    drive = parameters(result.migrated, "gz-sim-diff-drive-system")
+    assert drive["max_angular_acceleration"] == ["6.666667"] and drive["min_angular_acceleration"] == ["-6.666667"]
+    assert re.findall(r"<(\w+_acceleration)>", result.migrated) == [
+        "max_linear_acceleration", "min_linear_acceleration", "max_angular_acceleration", "min_angular_acceleration"]
+    note = next(n for n in result.notes if n.code.endswith("max_wheel_acceleration"))
+    assert "6.666667" in note.text and "add <max_angular_acceleration>" not in note.text
+
+
+def test_a_turning_limit_that_cannot_be_computed_is_left_for_a_human():
+    for parameters_ in ("<wheel_separation>$(arg s)</wheel_separation><max_wheel_acceleration>1</max_wheel_acceleration>",
+                        "<wheel_separation>0</wheel_separation><max_wheel_acceleration>1</max_wheel_acceleration>"):
+        result = migrate_text(diff_drive(parameters_))
+        drive = parameters(result.migrated, "gz-sim-diff-drive-system")
+        assert "max_angular_acceleration" not in drive and drive["max_linear_acceleration"] == ["1"]
+        note = next(n for n in result.notes if n.code.endswith("max_wheel_acceleration"))
+        assert "add <max_angular_acceleration>" in note.text
+
+
 def test_covariance_and_wheel_tf_are_removed_with_a_review_note():
     result = migrate_text(diff_drive(
         "<publish_odom>true</publish_odom><publish_wheel_tf>true</publish_wheel_tf>"
@@ -277,6 +309,8 @@ def test_xacro_expressions_are_transformed_symbolically():
     assert drive["wheel_radius"] == ["${(wheel_d) / 2}"]
     assert drive["max_linear_acceleration"] == ["${accel * 2}"]
     assert drive["min_linear_acceleration"] == ["${-(accel * 2)}"]
+    assert drive["max_angular_acceleration"] == ["${2 * (accel * 2) / (0.34)}"]  # Classic's default separation
+    assert drive["min_angular_acceleration"] == ["${-(2 * (accel * 2) / (0.34))}"]
     assert drive["topic"] == ["${ns}/cmd_vel"]  # valid whether ns turns out to be "", "tb3" or "/tb3"
     assert "plugin.diff_drive.publish_odom" in codes(result, "review")  # could not be evaluated: bridged, flagged
     assert codes(result, "review").count("plugin.diff_drive.bridge_expression") == 1  # the YAML needs a hand edit
