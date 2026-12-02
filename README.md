@@ -2,7 +2,7 @@
 
 Scan and migrate ROS 2 simulation packages from **Gazebo Classic** to the **new Gazebo** (Harmonic and later).
 
-> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites two plugins so far (diff drive and joint state publisher), verified in simulation; the sensor plugins are next. See [ROADMAP.md](ROADMAP.md).
+> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites the diff drive, joint state publisher, IMU, lidar and camera plugins, verified in simulation. See [ROADMAP.md](ROADMAP.md).
 > Unofficial project, not affiliated with Open Robotics.
 
 ## Try it
@@ -85,16 +85,25 @@ classic2gz migrate urdf/robot.urdf.xacro           # preview: report, diff and b
 classic2gz migrate urdf/robot.urdf.xacro --write   # rewrite in place and write robot.bridge.yaml beside it
 ```
 
-Supported so far: `libgazebo_ros_diff_drive.so` and `libgazebo_ros_joint_state_publisher.so`.
+Supported: `libgazebo_ros_diff_drive.so`, `libgazebo_ros_joint_state_publisher.so`, `libgazebo_ros_imu_sensor.so`, `libgazebo_ros_ray_sensor.so` (LaserScan and PointCloud2 output) and `libgazebo_ros_camera.so` (plain `type="camera"` sensors).
 
 What `migrate` promises:
 
-- **Only the plugin changes.** The file is edited as text, not re-serialised. On every run the tool checks that each character outside the rewritten plugins is exactly as it was, and refuses otherwise (exit 3).
-- **Behaviour over spelling.** The mappings were written from the two plugins' source code. Where their defaults differ, the Classic default is written out; a diff drive without `<wheel_diameter>` gets `<wheel_radius>0.075</wheel_radius>`, because Classic assumed 0.15 m and the new plugin assumes 0.2 m. An element that Classic ignored but the new plugin would read is removed.
+- **Only the plugin changes.** The file is edited as text, not re-serialised. For a sensor plugin, the plugin is removed and its `<sensor>` is configured instead, so the sensor element is what changes. On every run the tool checks that each character outside the rewritten elements is exactly as it was, and refuses otherwise (exit 3).
+- **Behaviour over spelling.** The mappings were written from the plugins' source code. Where their defaults differ, the Classic default is written out; a diff drive without `<wheel_diameter>` gets `<wheel_radius>0.075</wheel_radius>`, because Classic assumed 0.15 m and the new plugin assumes 0.2 m. An element that Classic ignored but the new plugin would read is removed.
 - **Topic names as ROS resolved them.** A Classic plugin was a ROS node; its namespace, `<remapping>` and `<argument>` rules decided what its topics were called. `migrate` applies the same rules (they are tested against ROS's own implementation), writes the resulting names into the plugin, and generates a `ros_gz_bridge` configuration with one entry per topic the Classic plugin actually used.
 - **Nothing lossy is silent.** The report lists under "Review" every behaviour that was approximated or lost, with the reason. For a diff drive there is always at least one: Classic limited wheel torque (5 N·m unless set) and the new plugin does not; the note says how to keep a limit.
 - **What it cannot read, it does not rewrite.** A plugin inside `xacro:if` / `xacro:unless`, or containing xacro elements, entity references or wildcard remappings, is left alone and reported with the reason. `scan` labels such a plugin `assisted`, not `auto`.
 - **Both files or neither.** With `--write`, the model and the bridge file are written together; if either cannot be written, nothing changes.
+
+Sensors in particular:
+
+- In the new Gazebo a sensor publishes by itself, so the plugin goes and the sensor gets a `<topic>` (the name the Classic plugin's ROS node used) and a `<gz_frame_id>` (Classic's `<frame_name>`, else the link the sensor is in). Without `<gz_frame_id>` the new sensor would stamp its own scoped name.
+- IMU: Classic reported orientation relative to the world; the new IMU reports it relative to where it started unless told otherwise, so an ENU `<orientation_reference_frame>` is added.
+- Lidar: the new Gazebo has no CPU lidar, so `type="ray"` becomes `gpu_lidar`. A point cloud is published on `<topic>/points` and the bridge maps it back to the Classic name; its layout differs (every ray kept, `is_dense` false, an extra `ring` field), which the report says.
+- Camera: images and `camera_info` keep their Classic topic names. `camera_info`'s principal point moves by half a pixel, from `(width+1)/2` to `width/2`; overrides given to the Classic plugin (`hack_baseline`, `P_fx`, ...) are reported, not carried over.
+- The world must load the IMU system and, for lidars and cameras, the Sensors system with a render engine. The report lists these under "Needed in other files". A world that lists any system gets only the systems it lists, so it also needs physics, user commands and the scene broadcaster.
+- Left alone, with the reason: depth, multi and wide-angle cameras; `PointCloud` and `Range` output; output types that Classic itself rejected (it accepted `sensor_msgs/LaserScan` and `sensor_msgs/PointCloud2`, spelled exactly so); a sensor holding two ROS plugins.
 
 What it cannot know:
 
@@ -102,7 +111,7 @@ What it cannot know:
 - Names decided at run time: `spawn_entity.py -robot_namespace` and ROS arguments given to `gzserver` changed Classic topic names without appearing in the model file.
 - The world file, launch files and `package.xml` are not touched; `scan` lists what to change there.
 
-How this was checked: by tests on the output, and by running migrated robots in Gazebo Sim 8.15 with `ros_gz_bridge` on ROS 2 Jazzy: namespaces, four-wheel and two-robot setups, a xacro robot spawned through `ros_gz_sim`, and the TurtleBot3 Burger model. `bash tests/sim/smoke.sh` repeats the core of it on your machine. Gazebo Classic itself was not run: what Classic did is taken from its source code, at pinned commits.
+How this was checked: by tests on the output, and by running migrated robots in Gazebo Sim 8.15 with `ros_gz_bridge` on ROS 2 Jazzy: namespaces, four-wheel and two-robot setups, a xacro robot spawned through `ros_gz_sim`, and the TurtleBot3 Burger model. Sensors were checked against values worked out by hand: a yawed IMU's world-referenced orientation and gravity reading, a lidar range to a wall at a known distance, image size, camera_info and frames, from Gazebo and from ROS, for SDF models and for a xacro robot whose sensors sit on fixed-joint links. `bash tests/sim/smoke.sh` repeats the core of it on your machine. Gazebo Classic itself was not run: what Classic did is taken from its source code, at pinned commits.
 
 Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written, `4` internal error.
 
@@ -115,6 +124,7 @@ Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` 
 - Line-based matching can miss a package name built from variables, and can match text inside a Python docstring.
 - Only files under the scanned path are considered; the result says nothing about packages they depend on.
 - `migrate` targets Gazebo Harmonic. The joint state publisher's `<update_rate>` needs gz-sim 8.14 or later; earlier versions publish every simulation step.
+- Lidars and cameras are rendered. They need a GPU, or software rendering (`gz sim --headless-rendering` works without a display; slower).
 - After migration, odometry comes from wheel rotation. If the Classic plugin was publishing ground truth (its default), expect differences: on the TurtleBot3 Burger model, 5.6 % over 0.8 m in one measurement.
 - Tested on Linux only.
 
