@@ -10,16 +10,18 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 
 - `classic2gz scan <path>` — inventory every Gazebo Classic usage in URDF, xacro, SDF, world, launch, Python, CMake, C++ and `package.xml` files, with file and line. Each item is `auto`, `assisted`, `manual` or `unresolved`. Other text files are screened for Classic names. The result is `clean`, `findings` or `incomplete`, with a distinct exit code for each; `--ignore CODE` accepts items visibly; text or JSON output. **Implemented; corrected in update 1.1 after review.**
 - `classic2gz migrate <file>` — rewrite supported model plugins and sensors, as text edits that leave the rest of the file byte-identical; preview by default, `--write` to apply:
-  - `libgazebo_ros_diff_drive.so` — **implemented, in review**
-  - `libgazebo_ros_joint_state_publisher.so` — **implemented, in review**
-  - `libgazebo_ros_imu_sensor.so`
-  - `libgazebo_ros_ray_sensor.so` (including `ray` → `gpu_lidar`)
-  - `libgazebo_ros_camera.so` (plain `type="camera"` sensors only)
+  - `libgazebo_ros_diff_drive.so` — **implemented; audited and corrected in update 2.1; verified in simulation and through ros_gz_bridge**
+  - `libgazebo_ros_joint_state_publisher.so` — **same**
+  - `libgazebo_ros_imu_sensor.so` — not yet rewritten; reported as `assisted`
+  - `libgazebo_ros_ray_sensor.so` (including `ray` → `gpu_lidar`) — not yet rewritten; reported as `assisted`
+  - `libgazebo_ros_camera.so` (plain `type="camera"` sensors only) — not yet rewritten; reported as `assisted`
+
+  If a sensor rewrite is not verified in a simulator by 15 November it stays `assisted` in v0.1.0. `scan` only ever says `auto` for what `migrate` rewrites.
 - Generated `ros_gz_bridge` YAML for the topics those plugins need.
 - A migration report listing every dropped, approximated or unconvertible item with a link to the official documentation.
 - Works on xacro sources without a ROS installation.
 - Reference test on the public TurtleBot3 Classic model. Expected values come from the plugins' sources, not from the public migrated file, which sets a parameter the new plugin does not read (`odom_publisher_frequency`; `tests/sim/frequency_control.sh` measures the difference).
-- A simulator smoke test (`tests/sim/smoke.sh`) that runs migrated output in the new Gazebo.
+- A simulator smoke test (`tests/sim/smoke.sh`) that runs migrated output in the new Gazebo and, through `ros_gz_bridge` with the generated bridge file, checks it from a ROS node.
 
 **Stretch (only if the above is verified by 15 November)**
 
@@ -40,8 +42,9 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 - A custom plugin whose source is not under the scanned path cannot be classified and is reported as `unresolved` until declared.
 - Files that `xacro:include` pulls from outside the scanned path are listed, not inspected.
 - Some Classic parameters have no exact equivalent; these are reported, never silently translated.
-- `migrate` works on one file at a time and does not rewrite plugins inside `xacro:if` / `xacro:unless`.
-- Output is validated structurally by tests; behaviour in simulation is validated only for the fixtures listed in the README.
+- `migrate` works on one file at a time. It does not rewrite a plugin inside `xacro:if` / `xacro:unless`, or one that contains xacro elements, entity references or wildcard remappings; it says which and why.
+- Topic names that are decided at run time (`spawn_entity.py -robot_namespace`, ROS arguments given to `gzserver`) are not visible in a model file and are not followed.
+- What Gazebo Classic did is taken from its source code; Classic itself was not run. Behaviour in the new Gazebo was measured for the configurations listed in the README, under "How this was checked".
 
 ## After v0.1.0
 

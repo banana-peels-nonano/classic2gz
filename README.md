@@ -2,7 +2,7 @@
 
 Scan and migrate ROS 2 simulation packages from **Gazebo Classic** to the **new Gazebo** (Harmonic and later).
 
-> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites two plugins so far (diff drive and joint state publisher); the sensor plugins are next. See [ROADMAP.md](ROADMAP.md).
+> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites two plugins so far (diff drive and joint state publisher), verified in simulation; the sensor plugins are next. See [ROADMAP.md](ROADMAP.md).
 > Unofficial project, not affiliated with Open Robotics.
 
 ## Try it
@@ -21,7 +21,7 @@ Every item carries one label:
 
 | Label | Meaning |
 |---|---|
-| `auto` | Gazebo Classic usage that `classic2gz migrate` is designed to rewrite. Today it rewrites the diff drive and joint state publisher; the IMU, lidar and camera plugins are labelled `auto` but not rewritten yet |
+| `auto` | Gazebo Classic usage that `classic2gz migrate` rewrites. `scan` asks the rewriter before using this label, so the two commands cannot disagree. Today that means the diff drive and joint state publisher plugins |
 | `assisted` | Gazebo Classic usage with a known replacement, printed in the report; you apply or review it |
 | `manual` | Gazebo Classic usage with no known mapping; needs porting by hand |
 | `unresolved` | classic2gz could not decide. Either a file could not be inspected, or there is no evidence either way |
@@ -89,21 +89,29 @@ Supported so far: `libgazebo_ros_diff_drive.so` and `libgazebo_ros_joint_state_p
 
 What `migrate` promises:
 
-- **Only the plugin changes.** The file is edited as text, not re-serialised. Comments, attribute order, quoting, indentation and line endings elsewhere are untouched, and on every run the tool checks that the document outside the rewritten plugins is identical before it returns anything. If that check fails, or the file cannot be mapped safely, it refuses and leaves the file alone (exit 3).
-- **Behaviour over spelling.** The mappings were written from the two plugins' source code. Where their defaults differ, the Classic default is written out; for example a diff drive without `<wheel_diameter>` gets `<wheel_radius>0.075</wheel_radius>`, because Classic assumed 0.15 m and the new plugin assumes 0.2 m.
-- **Nothing lossy is silent.** The report lists every parameter that was approximated or removed under "Review", with the reason and a source link. Example: Classic's `max_wheel_acceleration` becomes a vehicle-level limit, which matches when driving straight and is looser in turns.
-- **Conditional blocks are left alone.** A plugin inside `xacro:if` / `xacro:unless` is reported and not rewritten, so a Classic branch you kept on purpose is not destroyed.
-- **Topics get a bridge file.** Classic plugins were ROS nodes; the new ones are not. `migrate` writes a `ros_gz_bridge` configuration with one entry per topic the Classic plugin actually used, namespace and remappings included.
+- **Only the plugin changes.** The file is edited as text, not re-serialised. On every run the tool checks that each character outside the rewritten plugins is exactly as it was, and refuses otherwise (exit 3).
+- **Behaviour over spelling.** The mappings were written from the two plugins' source code. Where their defaults differ, the Classic default is written out; a diff drive without `<wheel_diameter>` gets `<wheel_radius>0.075</wheel_radius>`, because Classic assumed 0.15 m and the new plugin assumes 0.2 m. An element that Classic ignored but the new plugin would read is removed.
+- **Topic names as ROS resolved them.** A Classic plugin was a ROS node; its namespace, `<remapping>` and `<argument>` rules decided what its topics were called. `migrate` applies the same rules (they are tested against ROS's own implementation), writes the resulting names into the plugin, and generates a `ros_gz_bridge` configuration with one entry per topic the Classic plugin actually used.
+- **Nothing lossy is silent.** The report lists under "Review" every behaviour that was approximated or lost, with the reason. For a diff drive there is always at least one: Classic limited wheel torque (5 N·m unless set) and the new plugin does not; the note says how to keep a limit.
+- **What it cannot read, it does not rewrite.** A plugin inside `xacro:if` / `xacro:unless`, or containing xacro elements, entity references or wildcard remappings, is left alone and reported with the reason. `scan` labels such a plugin `assisted`, not `auto`.
+- **Both files or neither.** With `--write`, the model and the bridge file are written together; if either cannot be written, nothing changes.
 
-`migrate` does not touch the world file, launch files or `package.xml`; `scan` lists those. Running the result in a simulator is still your check to make: `tests/sim/smoke.sh` does it for a small test robot.
+What it cannot know:
 
-Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error, `3` refused, `4` internal error.
+- xacro is not evaluated. A namespace such as `$(arg ns)` is carried into the topic names as text; that works in the model, and the affected entries of the bridge file are marked `EDIT BEFORE USE`.
+- Names decided at run time: `spawn_entity.py -robot_namespace` and ROS arguments given to `gzserver` changed Classic topic names without appearing in the model file.
+- The world file, launch files and `package.xml` are not touched; `scan` lists what to change there.
+
+How this was checked: by tests on the output, and by running migrated robots in Gazebo Sim 8.15 with `ros_gz_bridge` on ROS 2 Jazzy: namespaces, four-wheel and two-robot setups, a xacro robot spawned through `ros_gz_sim`, and the TurtleBot3 Burger model. `bash tests/sim/smoke.sh` repeats the core of it on your machine. Gazebo Classic itself was not run: what Classic did is taken from its source code, at pinned commits.
+
+Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written, `4` internal error.
 
 ## Known limits
 
 - Line-based matching can miss a package name built from variables, and can match text inside a Python docstring.
 - Only files under the scanned path are considered; the result says nothing about packages they depend on.
-- `migrate` has been checked against the plugins' sources and by tests on its output text. Its behaviour in a running simulator has been checked only as far as `tests/sim/smoke.sh` goes.
+- `migrate` targets Gazebo Harmonic. The joint state publisher's `<update_rate>` needs gz-sim 8.14 or later; earlier versions publish every simulation step.
+- After migration, odometry comes from wheel rotation. If the Classic plugin was publishing ground truth (its default), expect differences: on the TurtleBot3 Burger model, 5.6 % over 0.8 m in one measurement.
 - Tested on Linux only.
 
 ## License
