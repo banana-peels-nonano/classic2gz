@@ -22,6 +22,7 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 - Works on xacro sources without a ROS installation.
 - Reference test on the public TurtleBot3 Classic model. Expected values come from the plugins' sources, not from the public migrated file, which sets a parameter the new plugin does not read (`odom_publisher_frequency`; `tests/sim/frequency_control.sh` measures the difference).
 - A simulator smoke test (`tests/sim/smoke.sh`) that runs migrated output in the new Gazebo and, through `ros_gz_bridge` with the generated bridge file, checks it from a ROS node.
+- A comparison against Gazebo Classic itself (`tests/sim/differential/`): the test worlds run in Classic 11 on ROS 2 Humble and, migrated, in the new Gazebo on Jazzy; every value a ROS node measures must match or be a difference the report announces. Runs in CI on every push. **Implemented.**
 
 **Stretch (after the above)**
 
@@ -44,7 +45,7 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 - Some Classic parameters have no exact equivalent; these are reported, never silently translated.
 - `migrate` works on one file at a time. It does not rewrite a plugin inside `xacro:if` / `xacro:unless`, or one that contains xacro elements, entity references or wildcard remappings; it says which and why.
 - Topic names that are decided at run time (`spawn_entity.py -robot_namespace`, ROS arguments given to `gzserver`) are not visible in a model file and are not followed.
-- What Gazebo Classic did is taken from its source code; Classic itself was not run. Behaviour in the new Gazebo was measured for the configurations listed in the README, under "How this was checked".
+- Gazebo Classic was run for the two test worlds only. For other configurations, what Classic did is taken from its source code; the README lists what was measured, under "How this was checked".
 
 ## After v0.1.0
 

@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+
+  # The test worlds in real Gazebo Classic 11 with ROS 2 Humble: what migrated files are compared against.
+  classic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ros:humble-ros-base-jammy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Gazebo Classic and its ROS plugins
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ros-humble-gazebo-ros-pkgs ros-humble-nav-msgs \
+            ros-humble-tf2-msgs xvfb
+      - run: bash tests/sim/differential/classic.sh results
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results-classic
+          path: results
+
+  # The same worlds after `classic2gz migrate`, in Gazebo Harmonic with ROS 2 Jazzy.
+  new:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ros:jazzy-ros-base-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Gazebo Harmonic, ros_gz and software rendering
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ros-jazzy-ros-gz ros-jazzy-nav-msgs ros-jazzy-tf2-msgs \
+            python3-venv libgl1-mesa-dri libegl1 libegl-mesa0
+      - name: Install classic2gz
+        run: python3 -m venv .venv && .venv/bin/pip install -e .
+      - name: Smoke test
+        run: bash tests/sim/smoke.sh
+      - name: Measure the migrated worlds
+        run: bash tests/sim/differential/new.sh results
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results-new
+          path: results
+
+  compare:
+    needs: [classic, new]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Classic against migrated, value by value
+        run: python3 tests/sim/differential/compare.py results

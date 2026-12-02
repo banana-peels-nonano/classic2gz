@@ -1,0 +1,104 @@
+"""Compare what ROS saw from Gazebo Classic with what it saw from the migrated files in the new Gazebo.
+
+    python3 compare.py RESULTS_DIR
+
+RESULTS_DIR holds classic_<scenario>.json and new_<scenario>.json from measure.py, and report_drive.txt /
+report_sensors.txt, the output of `classic2gz migrate` on each world. Every measured value ends up as
+
+    SAME         equal (exactly, or within the tolerance stated in TOLERANCE)
+    EXPECTED     different, and the migration report announces it: the note's code must be in the report
+    UNEXPLAINED  anything else
+
+Exits 1 if anything is UNEXPLAINED or a promised note is missing from the report.
+"""
+import json
+import sys
+from pathlib import Path
+
+SCENARIOS = {"straight": "drive", "turn": "drive", "sensors": "sensors"}
+
+# Differences the migration report must announce: field -> (why, code of the note that says so).
+EXPECTED = {
+    "pose_covariance_diag": ("the new diff drive publishes zero covariance", "plugin.diff_drive.covariance"),
+    "twist_covariance_diag": ("the new diff drive publishes zero covariance", "plugin.diff_drive.covariance"),
+    "js_fields": ("joint states now carry effort", "plugin.joint_state_publisher.effort"),
+    "cloud.width": ("every ray is kept; Classic dropped rays that hit nothing", "plugin.ray_sensor.point_cloud"),
+    "cloud.dense": ("missed rays are kept as non-finite points", "plugin.ray_sensor.point_cloud"),
+    "cloud.fields": ("a 'ring' field is added", "plugin.ray_sensor.point_cloud"),
+    "cloud.point_step": ("points are wider", "plugin.ray_sensor.point_cloud"),
+    "camera_info.k": ("the principal point moves half a pixel", "plugin.camera.camera_info"),
+}
+
+# Absolute tolerances for physical quantities. Anything not listed must match exactly.
+TOLERANCE = {
+    "final_xy": 0.005,          # metres after 1.35 m of travel
+    "final_yaw": 0.005,         # radians after 2.25 rad of turning
+    "vx_integral": 0.005,
+    "max_vx": 0.015,            # Classic overshot 0.5 rad/s to 0.5107 once in eight turning runs (2 Dec 2026)
+    "max_wz": 0.015,
+    "accel_range": 0.05,        # Classic shows up to 0.01 m/s^2 of jitter while turning on the spot
+    "odom_rate": 0.1, "js_rate": 0.1, "imu.rate": 0.1, "scan.rate": 0.1, "image.rate": 0.1,
+    "imu.acc_z": 0.01, "imu.q": 0.001, "scan.r30": 0.005,
+}
+
+# Odometry arrives every 0.05 s. A ramp limited to 6.67 rad/s^2 (2 x 1.0 / 0.3 m) takes 0.075 s to reach
+# 0.5 rad/s, so depending on where it falls between two samples the largest step between neighbours reads
+# 5.0 to 6.67 rad/s^2; an unlimited jump reads 10. Both simulators must read inside the band.
+BANDS = {("turn", "spin_accel_range"): (5.0 - 0.05, 6.67 + 0.05)}
+TOLERANCE["spin_accel_range"] = 0.05  # elsewhere: no turning, both near zero
+
+
+def flat(values, prefix=""):
+    for key, value in values.items():
+        if isinstance(value, dict):
+            yield from flat(value, f"{prefix}{key}.")
+        else:
+            yield f"{prefix}{key}", value
+
+
+def within(a, b, tolerance):
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(within(x, y, tolerance) for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(a - b) <= tolerance
+    return a == b
+
+
+def in_band(values, band):
+    low, high = band
+    return isinstance(values, list) and all(low <= abs(v) <= high for v in values)
+
+
+def main(results: Path) -> int:
+    problems = 0
+    reports = {world: (results / f"report_{world}.txt").read_text() for world in set(SCENARIOS.values())}
+    for scenario, world in SCENARIOS.items():
+        old = dict(flat(json.loads((results / f"classic_{scenario}.json").read_text())))
+        new = dict(flat(json.loads((results / f"new_{scenario}.json").read_text())))
+        print(f"\n== {scenario}")
+        for key in sorted(old.keys() | new.keys()):
+            a, b = old.get(key, "(missing)"), new.get(key, "(missing)")
+            band = BANDS.get((scenario, key))
+            if band:
+                ok = in_band(a, band) and in_band(b, band)
+                verdict = f"SAME (both within {band[0]:g}..{band[1]:g})" if ok else "UNEXPLAINED"
+            elif within(a, b, TOLERANCE.get(key, 0)):
+                verdict = "SAME"
+            elif key in EXPECTED:
+                why, code = EXPECTED[key]
+                if code in reports[world]:
+                    verdict = f"EXPECTED ({why}; the report says so: {code})"
+                else:
+                    verdict = f"UNEXPLAINED (expected, but the report lacks {code})"
+            else:
+                verdict = "UNEXPLAINED"
+            problems += verdict.startswith("UNEXPLAINED")
+            if key == "topics" and verdict == "SAME":
+                a = b = f"{len(b)} topics, same names and types"
+            print(f"  {key:24} classic {json.dumps(a)[:64]:66} new {json.dumps(b)[:64]:66} {verdict}")
+    print(f"\nunexplained: {problems}")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1])))
