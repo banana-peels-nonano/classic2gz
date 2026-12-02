@@ -21,6 +21,7 @@ from classic2gz import evidence as ev
 from classic2gz import knowledge as kb
 from classic2gz import xmlio
 from classic2gz.findings import Finding, Label, ScanResult
+from classic2gz.transforms import TRANSFORMS, blocker
 from classic2gz.walk import Kind, classify, walk
 
 MAX_BYTES = 5 * 1024 * 1024  # larger files are reported, not read
@@ -242,7 +243,13 @@ def _scan_model(root, rel, index: ev.SourceIndex, declared: set[str], result: Sc
                             kb.COMPARISON, context)
                 )
                 continue
-            findings.append(Finding(rel, line, rule.code, rule.label, filename, rule.action, rule.doc, context))
+            label, action = rule.label, rule.action
+            if label is Label.AUTO:
+                # 'auto' is a promise that `migrate` rewrites this very plugin. Ask the rewriter.
+                reason = blocker(plugin)
+                if reason is not None:
+                    label, action = Label.ASSISTED, f"{rule.action}. Not rewritten by migrate: {reason}"
+            findings.append(Finding(rel, line, rule.code, label, filename, action, rule.doc, context))
             findings.extend(_plugin_details(plugin, rule, rel, context))
             if key == "gazebo_ros_ray_sensor":
                 ray_sensors_with_plugin.add(sensor)
@@ -270,6 +277,8 @@ def _scan_model(root, rel, index: ev.SourceIndex, declared: set[str], result: Sc
         info = kb.SENSOR_TYPES.get(sensor_type)
         if info and sensor not in ray_sensors_with_plugin:
             label, action, doc = info
+            if label is Label.AUTO and "gazebo_ros_ray_sensor" not in TRANSFORMS:
+                label, action = Label.ASSISTED, f"{action}. Not rewritten by migrate yet"
             findings.append(
                 Finding(rel, sensor.sourceline or 0, f"sensor.{sensor_type}", label,
                         f'<sensor type="{sensor_type}">', action, doc, context)

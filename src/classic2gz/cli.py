@@ -156,16 +156,20 @@ def _migrate(args) -> int:
 
     bridge_text = render_bridge(result.bridge, model.name)
     write = args.write and result.changed
-    if write and bridge_path.exists() and not args.force and bridge_path.read_text(encoding="utf-8") != bridge_text:
-        print(
-            f"classic2gz: {bridge_path} already exists and differs; nothing was written. "
-            "Use --force to overwrite it or --bridge to choose another path.",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
     if write:
-        _replace(model, result.migrated)
-        _replace(bridge_path, bridge_text)
+        # A symlinked model is rewritten where it really lives, so the link stays a link.
+        target = model.resolve()
+        problem = _bridge_problem(bridge_path, target, bridge_text, args.force)
+        if problem is not None:
+            print(f"classic2gz: {problem}; nothing was written.", file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            # The bridge file first: should the second step fail, the model is still Classic
+            # and the next run starts from the same place.
+            _write_all([(bridge_path, bridge_text), (target, result.migrated)])
+        except _WriteFailed as failure:
+            print(f"classic2gz: {failure}", file=sys.stderr)
+            return EXIT_REFUSED
     try:
         sys.stdout.write(render_migration(result, written=write, bridge_path=str(bridge_path)))
         sys.stdout.flush()
@@ -179,8 +183,53 @@ def _migrate(args) -> int:
     return EXIT_CLEAN
 
 
-def _replace(path: Path, text: str) -> None:
-    """Write through a temporary file in the same directory, so a failure cannot leave half a file."""
+def _bridge_problem(bridge_path: Path, model: Path, bridge_text: str, force: bool) -> str | None:
+    """Why the bridge file cannot be written, checked before anything is touched."""
+    if bridge_path.is_dir():
+        return f"{bridge_path} is a directory, not a place for the bridge file"
+    if not bridge_path.parent.is_dir():
+        return f"the directory {bridge_path.parent} for the bridge file does not exist"
+    if bridge_path.exists():
+        if bridge_path.resolve() == model:
+            return "the bridge file and the model file are the same file"
+        try:
+            same = bridge_path.read_bytes() == bridge_text.encode("utf-8")
+        except OSError as exc:
+            return f"{bridge_path} cannot be read ({exc.strerror})"
+        if not same and not force:
+            return (f"{bridge_path} already exists and differs. Use --force to overwrite it or --bridge to "
+                    "choose another path")
+    return None
+
+
+class _WriteFailed(Exception):
+    pass
+
+
+def _write_all(files: list[tuple[Path, str]]) -> None:
+    """Write every file or none: all are staged as temporary files before the first one is replaced."""
+    staged: list[tuple[str, Path]] = []
+    for path, text in files:
+        try:
+            staged.append((_stage(path, text), path))
+        except OSError as exc:
+            for temporary, _ in staged:
+                _discard(temporary)
+            raise _WriteFailed(f"could not write {path} ({exc.strerror}). Nothing was changed.") from exc
+    done: list[Path] = []
+    for temporary, path in staged:
+        try:
+            os.replace(temporary, path)
+            done.append(path)
+        except OSError as exc:
+            for other, _ in staged:
+                _discard(other)
+            already = f" {', '.join(str(p) for p in done)} had already been written." if done else " Nothing was changed."
+            raise _WriteFailed(f"could not replace {path} ({exc.strerror}).{already}") from exc
+
+
+def _stage(path: Path, text: str) -> str:
+    """The new content in a temporary file next to its destination, with the destination's permissions."""
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
@@ -191,8 +240,14 @@ def _replace(path: Path, text: str) -> None:
             umask = os.umask(0)
             os.umask(umask)
             os.chmod(temporary, 0o666 & ~umask)  # mkstemp creates 0600; a new file should follow the umask
-        os.replace(temporary, path)
     except BaseException:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        _discard(temporary)
         raise
+    return temporary
+
+
+def _discard(temporary: str) -> None:
+    try:
+        os.unlink(temporary)
+    except OSError:
+        pass

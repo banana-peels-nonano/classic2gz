@@ -28,6 +28,8 @@ MINIMAL = urdf(
     "  </gazebo>"
 )
 
+TORQUE = "plugin.diff_drive.max_wheel_torque"  # always present: Classic had a limit even when the file set none
+
 
 def diff_drive(parameters: str, wrapper: str = "{}") -> str:
     plugin = f'<gazebo><plugin name="dd" filename="libgazebo_ros_diff_drive.so">{parameters}</plugin></gazebo>'
@@ -166,7 +168,7 @@ def test_namespace_and_remappings_resolve_as_the_ros_node_would_have():
     assert {e.ros_topic for e in result.bridge} == {"/bot/cmd_demo", "/global_odom", "/bot/tf"}
     assert all(e.ros_topic == e.gz_topic for e in result.bridge)
     assert "ros" not in drive
-    assert codes(result, "review") == []  # encoder odometry, nothing lossy
+    assert codes(result, "review") == [TORQUE]  # encoder odometry: nothing else is lossy
 
 
 def test_tf_is_absolute_even_without_a_namespace_as_tf2_publishes_it():
@@ -214,7 +216,7 @@ def test_an_acceleration_limit_of_zero_means_none_in_both():
     result = migrate_text(diff_drive("<max_wheel_acceleration>0.0</max_wheel_acceleration>"))
     drive = parameters(result.migrated, "gz-sim-diff-drive-system")
     assert "max_linear_acceleration" not in drive and "min_linear_acceleration" not in drive
-    assert codes(result, "review") == []
+    assert codes(result, "review") == [TORQUE]
 
 
 def test_covariance_and_wheel_tf_are_removed_with_a_review_note():
@@ -224,6 +226,7 @@ def test_covariance_and_wheel_tf_are_removed_with_a_review_note():
     ))
     assert codes(result, "review") == [
         "plugin.diff_drive.covariance",
+        TORQUE,
         "plugin.diff_drive.odometry_source",  # absent means ground truth in Classic
         "plugin.diff_drive.publish_wheel_tf",
     ]
@@ -240,7 +243,7 @@ def test_xacro_expressions_are_transformed_symbolically():
     assert drive["wheel_radius"] == ["${(wheel_d) / 2}"]
     assert drive["max_linear_acceleration"] == ["${accel * 2}"]
     assert drive["min_linear_acceleration"] == ["${-(accel * 2)}"]
-    assert drive["topic"] == ["/${ns}/cmd_vel"]
+    assert drive["topic"] == ["${ns}/cmd_vel"]  # valid whether ns turns out to be "", "tb3" or "/tb3"
     assert "plugin.diff_drive.publish_odom" in codes(result, "review")  # could not be evaluated: bridged, flagged
     assert codes(result, "review").count("plugin.diff_drive.bridge_expression") == 1  # the YAML needs a hand edit
     assert any("remove this entry if it is false" in e.comment for e in result.bridge)

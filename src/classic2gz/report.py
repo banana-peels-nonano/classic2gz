@@ -64,7 +64,7 @@ def render_text(result: ScanResult) -> str:
         f"{counts['unresolved']} unresolved, {counts['ignored']} ignored"
     )
     if counts["auto"]:
-        lines.append("  'auto' marks what `classic2gz migrate` is designed to rewrite; migrate is not released yet.")
+        lines.append("  'auto' marks what `classic2gz migrate FILE` rewrites.")
     docs = sorted({f.doc for f in result.items if f.doc})
     if docs:
         lines.append("References:")

@@ -245,6 +245,16 @@ SCRIPT_RULES: tuple[TextRule, ...] = (
         GUIDE,
     ),
     TextRule(
+        "launch.robot_namespace_argument",
+        re.compile(r"""['"]-robot_namespace['"]"""),
+        Label.ASSISTED,
+        "spawner argument -robot_namespace",
+        "Classic wrote this namespace into every plugin of the model while spawning it; ros_gz_sim's create does "
+        "not. Put it into the plugins' <ros><namespace> before running migrate, or into the migrated topic names "
+        "and the bridge file",
+        GUIDE,
+    ),
+    TextRule(
         "env.resource_path",
         re.compile(r"\bGAZEBO_(MODEL|RESOURCE)_PATH\b"),
         Label.ASSISTED,

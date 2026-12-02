@@ -16,6 +16,11 @@ Two principles:
   defaults, the Classic default is written out explicitly.
 * Say what could not be preserved. Anything approximated or dropped gets a
   ``review`` note; nothing lossy happens silently.
+
+And one rule about ignorance: a plugin that contains something this module
+does not understand (xacro elements, entity references, wildcard remappings)
+is not rewritten at all. ``blocker`` decides that, for ``scan`` and
+``migrate`` alike.
 """
 
 from __future__ import annotations
@@ -23,9 +28,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from lxml import etree
+
 from classic2gz import knowledge as kb
 from classic2gz import xmlio
 from classic2gz.bridge import GZ_TO_ROS, ROS_TO_GZ, BridgeEntry
+from classic2gz.rosnames import NodeNames, wildcard_rule
 from classic2gz.source import Edit, SourceMap
 
 CHANGED = "changed"  # rewritten with the same meaning
@@ -58,6 +66,7 @@ class PluginEdit:
         self._attributes: dict[str, str] = {}
         self._handled: set = set()
         self._ros = None
+        self._new_reads = NEW_READS.get(kb.plugin_key(plugin.get("filename") or ""), frozenset())
 
     # Reading -----------------------------------------------------------------
     def children(self, tag: str) -> list:
@@ -103,8 +112,9 @@ class PluginEdit:
         self.bridge.append(BridgeEntry(topic, topic, ros_type, gz_type, direction, comment))
         if xmlio.has_substitution(topic) and not any(n.code.endswith(".bridge_expression") for n in self.notes):
             self.note(None, REVIEW, "bridge_expression",
-                      f"topic '{topic}' contains a xacro expression. The model file is right, but nothing "
-                      "evaluates the bridge file: replace the expression there by hand")
+                      f"topic '{topic}' contains a xacro expression. xacro evaluates it in the model file, but "
+                      "nothing evaluates the bridge file, and the bridge stops at start-up on a name it cannot "
+                      "use. Write the evaluated name into the bridge file by hand, without a doubled slash")
 
     def add(self, tag: str, value: str) -> None:
         """A new parameter, placed where the <ros> block was or else at the end of the plugin."""
@@ -125,7 +135,16 @@ class PluginEdit:
     # Finishing ---------------------------------------------------------------
     def finish(self) -> None:
         for child in self.plugin:
-            if isinstance(child.tag, str) and child not in self._handled:
+            if not isinstance(child.tag, str) or child in self._handled:
+                continue
+            if child.tag in self._new_reads:
+                # Harmless in Classic, which ignored it. Left in place it would now be read, and where the
+                # migration adds the same element, the plugin would take whichever comes first in the file.
+                self.edits.append(self.source.delete(child))
+                self.note(child, REVIEW, "stale_parameter",
+                          f"<{child.tag}>{xmlio.text_of(child)}</{child.tag}> removed: the Classic plugin ignored it, "
+                          "but the new plugin reads an element of that name and would have used this value")
+            else:
                 self.note(child, INFO, "unknown_parameter",
                           f"<{child.tag}> left in place: neither the Classic plugin nor its replacement reads it")
         source = self.source
@@ -158,51 +177,55 @@ class PluginEdit:
 
 # ROS names ------------------------------------------------------------------
 class RosNames:
-    """Topic names as the Classic plugin's ROS node would have resolved them.
+    """Topic names as the Classic plugin's ROS node resolved them (see rosnames.py).
 
-    A relative name stays relative when the plugin set no namespace, so that
-    the bridge can still be namespaced from a launch file. With a namespace,
-    or with an absolute remapping, the name is absolute. The same string is
-    used for the gz topic and for the ROS topic, so the bridge entry is 1:1.
+    The same string is used for the gz topic and for the ROS topic, so every
+    bridge entry is one-to-one.
     """
 
     def __init__(self, edit: PluginEdit):
-        self.namespace = ""
-        self.remappings: dict[str, str] = {}
+        self.edit = edit
         ros = edit.first("ros")
-        if ros is None:
-            return
-        edit.replace_ros_block(ros)
-        for child in ros:
-            if not isinstance(child.tag, str):
-                continue
-            if child.tag == "namespace":
-                self.namespace = xmlio.text_of(child).strip("/")
-            elif child.tag == "remapping" and ":=" in xmlio.text_of(child):
-                source, target = xmlio.text_of(child).split(":=", 1)
-                self.remappings[_bare(source)] = target.strip()
-            else:
-                edit.note(child, REVIEW, "ros_setting",
-                          f"<ros><{child.tag}> is not carried over; the new plugin is not a ROS node. "
-                          "Quality-of-service settings belong on the bridge")
-        if self.namespace:
+        namespace, arguments, remappings = None, [], []
+        if ros is not None:
+            edit.replace_ros_block(ros)
+            for child in ros:
+                if not isinstance(child.tag, str):
+                    continue
+                if child.tag == "namespace" and namespace is None:
+                    namespace = xmlio.text_of(child)
+                elif child.tag == "argument":
+                    arguments.append(xmlio.text_of(child))
+                elif child.tag == "remapping":
+                    remappings.append(xmlio.text_of(child))
+                else:
+                    edit.note(child, REVIEW, "ros_setting",
+                              f"<ros><{child.tag}> is not carried over; the new plugin is not a ROS node. "
+                              "Quality-of-service settings and parameters belong on the bridge")
+        self._ros = ros
+        # gazebo_ros names the node after the plugin.
+        self.names = NodeNames.build(edit.plugin.get("name", ""), namespace, arguments, remappings)
+        for text in self.names.not_understood:
+            edit.note(ros, REVIEW, "ros_setting",
+                      f"<ros> argument '{text}' is not a remapping rule that ROS accepts; it is not carried over")
+        if not self.names.in_root:
             edit.note(ros, CHANGED, "namespace",
-                      f"namespace '{self.namespace}' is now part of each topic name, since the new plugin has no ROS node")
+                      f"namespace '{self.names.namespace}' is now part of each topic name, "
+                      "since the new plugin has no ROS node")
 
-    def resolve(self, name: str, absolute: bool = False) -> str:
-        target = self.remappings.get(_bare(name))
-        if target is None:
-            target = "/" + name if absolute else name
-        if target.startswith("/") or not self.namespace:
-            return target
-        return f"/{self.namespace}/{target}"
+    def resolve(self, name: str) -> str:
+        return self.names.resolve(name)
 
+    def same(self, stated: str, actual: str) -> bool:
+        """Whether a name as someone wrote it denotes the topic that was actually in use."""
+        return self.names.expand(stated) == self.names.expand(actual)
 
-def _bare(name: str) -> str:
-    name = name.strip()
-    for prefix in ("~/", "/"):
-        name = name.removeprefix(prefix)
-    return name
+    def report_unused(self) -> None:
+        """Remappings that never matched a topic of this plugin: they did nothing in Classic either."""
+        for rule in self.names.unused_rules():
+            self.edit.note(self._ros, INFO, "remapping_unused",
+                           f"remapping '{rule.text}' is dropped: it had no effect in Classic either, because this "
+                           f"plugin has no topic that resolves to '{self.names.expand(rule.match)}'")
 
 
 # Values ---------------------------------------------------------------------
@@ -318,11 +341,15 @@ def diff_drive(edit: PluginEdit) -> None:
         edit.note(None, CHANGED, "odom_publish_frequency",
                   "Classic's default rate of 100 Hz written out; the new plugin's default is 50 Hz", kb.CLASSIC_DIFF_DRIVE)
 
-    for element in edit.children("max_wheel_torque"):
+    torque = edit.children("max_wheel_torque")
+    for element in torque:
         edit.drop(element)
-        edit.note(element, REVIEW, "max_wheel_torque",
-                  f"removed (was {xmlio.text_of(element)}): the new plugin has no torque limit. "
-                  "Set <effort> in each wheel joint's <limit> to keep one", kb.GUIDE)
+    edit.note(torque[0] if torque else None, REVIEW, "max_wheel_torque",
+              (f"<max_wheel_torque> removed (was {xmlio.text_of(torque[0])})" if torque
+               else "Classic limited each wheel to 5 N·m, its default, although the file does not say so")
+              + ". The new plugin has no torque setting and drives the wheels as hard as their joints allow, "
+              "so a heavy robot now accelerates harder than it did. To keep a limit, set <limit><effort> on "
+              "each wheel joint; the new plugin respects it", kb.CLASSIC_DIFF_DRIVE)
 
     acceleration = edit.first("max_wheel_acceleration")
     if acceleration is not None:
@@ -340,8 +367,14 @@ def diff_drive(edit: PluginEdit) -> None:
                       "became <max_linear_acceleration> with the same value"
                       + (f" and <min_linear_acceleration>{lower}</min_linear_acceleration>" if lower is not None
                          else "; add <min_linear_acceleration> by hand, since braking is otherwise unlimited")
-                      + ". Classic limited each wheel's rim speed; this limits the vehicle, which is the same "
-                      "when driving straight and looser while turning", kb.CLASSIC_DIFF_DRIVE)
+                      + ". Classic limited each wheel's rim speed; this limits the vehicle's forward speed, which "
+                      "is the same when driving straight. Turning is no longer limited at all: add "
+                      "<max_angular_acceleration> and <min_angular_acceleration> if that matters "
+                      "(2 x limit / wheel separation matches Classic when turning on the spot)"
+                      + ("" if number is not None else
+                         ". The value is an expression: if it evaluates to 0, which meant no limit in Classic, "
+                         "delete both lines, because the new plugin treats 0 as a limit and the robot will not move"),
+                      kb.CLASSIC_DIFF_DRIVE)
 
     publishes_odom = _flag(edit, "publish_odom")
     publishes_tf = _flag(edit, "publish_odom_tf")
@@ -352,13 +385,16 @@ def diff_drive(edit: PluginEdit) -> None:
                   "joint states through robot_state_publisher")
 
     source = edit.first("odometry_source")
-    world_odometry = source is None or xmlio.text_of(source) != "0"
+    source_value = xmlio.text_of(source) if source is not None else "1"
     if source is not None:
         edit.drop(source)
-    if world_odometry and (publishes_odom is not False or publishes_tf is not False):
+    if source_value != "0" and (publishes_odom is not False or publishes_tf is not False):
         edit.note(source, REVIEW, "odometry_source",
-                  "Classic was publishing ground-truth odometry (odometry_source 1, also its default). "
-                  "The new plugin integrates wheel motion, so odometry can now drift. "
+                  ("<odometry_source> is a xacro expression. If it evaluates to 0 nothing changes. Otherwise "
+                   if xmlio.has_substitution(source_value) else "")
+                  + "Classic was publishing ground truth (odometry_source 1, also its default): the model's exact "
+                  "pose in the world, starting at the pose it was spawned at. The new plugin integrates wheel "
+                  "rotation instead: odometry starts at zero and drifts when wheels slip. "
                   "gz-sim-odometry-publisher-system is the ground-truth alternative", kb.CLASSIC_DIFF_DRIVE)
 
     covariance = [e for tag in ("covariance_x", "covariance_y", "covariance_yaw") for e in edit.children(tag)]
@@ -366,19 +402,25 @@ def diff_drive(edit: PluginEdit) -> None:
         edit.drop(element)
     if covariance:
         edit.note(covariance[0], REVIEW, "covariance",
-                  "covariance settings removed: the new plugin publishes odometry without covariance")
+                  "covariance settings removed: the new plugin publishes odometry without covariance, "
+                  "and the bridge fills it with zeros")
+    elif publishes_odom is not False:
+        edit.note(None, INFO, "covariance",
+                  "odometry covariance is now all zeros; Classic filled in 0.00001 for x and y and 0.001 for yaw. "
+                  "A filter that weighs odometry by its covariance may need those set on its own side")
 
     cmd_vel = names.resolve("cmd_vel")
     odom = names.resolve("odom")
-    tf = names.resolve("tf", absolute=True)  # tf2 broadcasts on /tf whatever the node's namespace
+    tf = names.resolve("/tf")  # tf2 broadcasts on /tf whatever the node's namespace
     for tag, actual in (("command_topic", cmd_vel), ("odometry_topic", odom)):
         for element in edit.children(tag):
             edit.drop(element)
             stated = xmlio.text_of(element)
-            edit.note(element, INFO if _bare(stated) == _bare(actual) else REVIEW, tag,
+            same = names.same(stated, actual)
+            edit.note(element, INFO if same else REVIEW, tag,
                       f"<{tag}> removed: the ROS 2 Classic plugin never read it. "
                       f"The robot has been using '{actual}', and that is what is kept"
-                      + ("" if _bare(stated) == _bare(actual) else f" (the file said '{stated}')"),
+                      + ("" if same else f" (the file said '{stated}')"),
                       kb.CLASSIC_DIFF_DRIVE)
 
     edit.add("topic", cmd_vel)
@@ -415,6 +457,7 @@ def diff_drive(edit: PluginEdit) -> None:
         if flag is None:
             edit.note(edit.first(tag), REVIEW, tag,
                       f"<{tag}> was a xacro expression; the bridge entry is included. Remove it if the value is false")
+    names.report_unused()
     edit.finish()
 
 
@@ -447,7 +490,69 @@ def joint_state_publisher(edit: PluginEdit) -> None:
     edit.add("topic", topic)
     edit.bridge_topic(topic, "sensor_msgs/msg/JointState", "gz.msgs.Model", GZ_TO_ROS,
                                    "joint states")
+    names.report_unused()
     edit.finish()
+
+
+# What each plugin reads -------------------------------------------------------
+# Elements the new plugin reads (gz-sim, branch gz-sim8, commit fe05174: every Get<>, HasElement and
+# FindElement in DiffDrive.cc and JointStatePublisher.cc). One of these left over in a Classic plugin
+# would start to mean something after the rewrite; PluginEdit.finish removes any that the rewrite
+# did not place or keep itself.
+_LIMITS = frozenset(f"{bound}_{kind}{quantity}" for bound in ("min", "max") for kind in ("", "linear_", "angular_")
+                    for quantity in ("velocity", "acceleration", "jerk"))
+NEW_READS = {
+    "gazebo_ros_diff_drive": _LIMITS | {"left_joint", "right_joint", "wheel_separation", "wheel_radius",
+                                        "odom_publish_frequency", "topic", "enable_topic", "odom_topic", "tf_topic",
+                                        "frame_id", "child_frame_id"},
+    "gazebo_ros_joint_state_publisher": frozenset({"joint_name", "topic", "update_rate"}),
+}
+# Elements whose value the rewrite depends on: what the Classic plugin read, plus the two topic
+# elements the ROS 1 plugin read and people still write.
+VALUE_TAGS = {
+    "gazebo_ros_diff_drive": frozenset({
+        "num_wheel_pairs", "left_joint", "right_joint", "wheel_separation", "wheel_diameter", "max_wheel_torque",
+        "max_wheel_acceleration", "update_rate", "odometry_frame", "robot_base_frame", "odometry_source",
+        "publish_odom", "publish_wheel_tf", "publish_odom_tf", "covariance_x", "covariance_y", "covariance_yaw",
+        "command_topic", "odometry_topic"}),
+    "gazebo_ros_joint_state_publisher": frozenset({"update_rate", "joint_name"}),
+}
+_ROS_VALUE_TAGS = frozenset({"namespace", "remapping", "argument"})
+
+
+def blocker(plugin) -> str | None:
+    """Why `migrate` will not rewrite this plugin, or None if it will.
+
+    `scan` asks the same question before it calls a plugin ``auto``, so the two
+    commands cannot disagree about what is automatic. Everything here can be
+    decided from the element alone.
+    """
+    key = kb.plugin_key(plugin.get("filename") or "")
+    if key not in TRANSFORMS:
+        return "migrate has no rewrite for this plugin yet"
+    if xmlio.in_conditional(plugin):
+        return ("it is inside an xacro:if or xacro:unless block and is left untouched, so that a Classic branch "
+                "kept on purpose is not destroyed. Migrate it by hand, or remove the condition and run again")
+    for node in plugin.iterdescendants():
+        if isinstance(node, etree._Entity):
+            return (f"it uses the entity reference {node.text}, which classic2gz does not expand; "
+                    "its parameters cannot be read reliably")
+        if isinstance(node.tag, str) and "xacro" in (etree.QName(node).namespace or ""):
+            return (f"it contains <xacro:{xmlio.local_name(node)}>, so its parameters are only known "
+                    "once xacro has run; classic2gz reads the file without evaluating it")
+    ros = plugin.find("ros")
+    values = [child for child in plugin if isinstance(child.tag, str) and child.tag in VALUE_TAGS[key]]
+    if ros is not None:
+        values += [child for child in ros if isinstance(child.tag, str) and child.tag in _ROS_VALUE_TAGS]
+    for element in values:
+        if len(element):  # comments, processing instructions or elements inside the value
+            return f"the value of <{element.tag}> contains markup (a comment or an element) instead of plain text"
+    if ros is not None:
+        rule = wildcard_rule([xmlio.text_of(e) for e in ros.findall("argument")],
+                             [xmlio.text_of(e) for e in ros.findall("remapping")])
+        if rule is not None:
+            return f"the remapping rule '{rule}' uses wildcards, which classic2gz does not model"
+    return None
 
 
 TRANSFORMS = {

@@ -5,12 +5,15 @@ text it checks, on every run, that:
 
 1. the result is well-formed XML;
 2. it contains the same number of <plugin> elements as before;
-3. with the rewritten plugins removed from both versions, the two documents
-   are identical.
+3. every character outside the rewritten plugins is exactly as it was;
+4. with the rewritten plugins removed from both versions, the two documents
+   are identical as XML.
 
 If any check fails, MigrationRefused is raised and nothing is returned for
-writing. Point 3 is the guarantee that matters: nothing outside the plugins
-that were meant to change has changed.
+writing. Points 3 and 4 are the guarantee that matters: nothing outside the
+plugins that were meant to change has changed. Point 3 is the stricter one
+(it also covers comments, quoting and the XML declaration); point 4 checks
+the same thing by an independent route.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from classic2gz import knowledge as kb
 from classic2gz import xmlio
 from classic2gz.bridge import BridgeEntry
 from classic2gz.source import Edit, SourceMap, SourceMapError, apply_edits
-from classic2gz.transforms import SKIPPED, TRANSFORMS, Note, PluginEdit
+from classic2gz.transforms import SKIPPED, TRANSFORMS, Note, PluginEdit, blocker
 
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -81,13 +84,9 @@ def migrate_text(text: str, label: str = "<text>") -> MigrationResult:
             continue
         code, transform = entry
         line = source.line_of(source.start_tag(plugin).start)
-        if xmlio.in_conditional(plugin):
-            result.notes.append(
-                Note(line, SKIPPED, code,
-                     f"{filename} is inside an xacro:if or xacro:unless block and was left untouched, "
-                     "so that a Classic branch kept on purpose is not destroyed. "
-                     "Migrate it by hand, or remove the condition and run again")
-            )
+        reason = blocker(plugin)
+        if reason is not None:
+            result.notes.append(Note(line, SKIPPED, code, f"{filename} was not rewritten: {reason}"))
             continue
         edit = PluginEdit(plugin, source, code)
         transform(edit)
@@ -136,11 +135,32 @@ def _verify(before: str, after: str, rewritten: list[int]) -> None:
     new_plugins = list(new_root.iter("plugin"))
     if len(old_plugins) != len(new_plugins):
         raise MigrationRefused("internal consistency check failed: the number of <plugin> elements changed")
+    try:
+        untouched_before = _outside(before, old_root, [old_plugins[i] for i in rewritten])
+        untouched_after = _outside(after, new_root, [new_plugins[i] for i in rewritten])
+    except SourceMapError as exc:
+        raise MigrationRefused(f"internal consistency check failed ({exc})") from exc
+    if untouched_before != untouched_after:
+        raise MigrationRefused("internal consistency check failed: text outside the rewritten plugins changed")
     for index in rewritten:
         _detach(old_plugins[index])
         _detach(new_plugins[index])
     if _canonical(old_root) != _canonical(new_root):
         raise MigrationRefused("internal consistency check failed: something outside the rewritten plugins changed")
+
+
+def _outside(text: str, root, plugins: list) -> list[str]:
+    """The pieces of the text that lie before, between and after the given plugins."""
+    source = SourceMap(text, root)
+    pieces, position = [], 0
+    for plugin in plugins:
+        span = source.span(plugin)
+        if span.start < position:
+            raise SourceMapError("rewritten plugins overlap")
+        pieces.append(text[position:span.start])
+        position = span.end
+    pieces.append(text[position:])
+    return pieces
 
 
 def _detach(element) -> None:

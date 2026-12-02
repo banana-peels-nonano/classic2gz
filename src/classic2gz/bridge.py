@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from classic2gz import __version__
+from classic2gz.rosnames import has_substitution
 
 GZ_TO_ROS = "GZ_TO_ROS"
 ROS_TO_GZ = "ROS_TO_GZ"
@@ -58,6 +59,9 @@ def render(entries: list[BridgeEntry], source: str) -> str:
         lines.append("")
         if entry.comment:
             lines.append(f"# {entry.comment}")
+        if has_substitution(entry.ros_topic) or has_substitution(entry.gz_topic):
+            lines.append("# EDIT BEFORE USE: this name contains a xacro expression, and nothing evaluates this file.")
+            lines.append("# Write the evaluated name. ROS rejects a name with a doubled slash, and the bridge then stops.")
         lines.append(f"- ros_topic_name: {_quote(entry.ros_topic)}")
         lines.append(f"  gz_topic_name: {_quote(entry.gz_topic)}")
         lines.append(f"  ros_type_name: {_quote(entry.ros_type)}")
