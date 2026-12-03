@@ -8,7 +8,8 @@ Scan and migrate ROS 2 simulation packages from **Gazebo Classic** to the **new 
 ## Try it
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
+git clone https://github.com/banana-peels-nonano/classic2gz.git && cd classic2gz
+python3 -m venv .venv && . .venv/bin/activate      # on Ubuntu, first: sudo apt install python3-venv
 pip install -e ".[dev]"
 classic2gz scan path/to/your_ros2_package
 ```
@@ -21,7 +22,7 @@ Every item carries one label:
 
 | Label | Meaning |
 |---|---|
-| `auto` | Gazebo Classic usage that `classic2gz migrate` rewrites. `scan` asks the rewriter before using this label, so the two commands cannot disagree. Today that means the diff drive and joint state publisher plugins |
+| `auto` | Gazebo Classic usage that `classic2gz migrate` rewrites. `scan` asks the rewriter before using this label, so the two commands cannot disagree. Today: the diff drive, joint state publisher, IMU, lidar and camera plugins |
 | `assisted` | Gazebo Classic usage with a known replacement, printed in the report; you apply or review it |
 | `manual` | Gazebo Classic usage with no known mapping; needs porting by hand |
 | `unresolved` | classic2gz could not decide. Either a file could not be inspected, or there is no evidence either way |
@@ -123,11 +124,13 @@ How this was checked:
 
 - Tests on the output, and migrated robots run in Gazebo Sim 8.15 with `ros_gz_bridge` on ROS 2 Jazzy: namespaces, four-wheel and two-robot setups, a xacro robot spawned through `ros_gz_sim`, the TurtleBot3 Burger model, and sensors against values worked out by hand (a yawed IMU's orientation and gravity reading, a lidar range to a wall at a known distance, image size, camera_info and frames). `bash tests/sim/smoke.sh` repeats the core of it on your machine.
 - Against Gazebo Classic itself. The test worlds run in Gazebo Classic 11.10.2 with gazebo_ros 3.9.0 on ROS 2 Humble, and again after `classic2gz migrate` in the new Gazebo; the same ROS node measures both: topics and types, frames, publishing rates, top speed, acceleration and turning limits, distance and heading travelled, odometry, joint states, IMU orientation and gravity, laser ranges, point cloud layout, image size and camera_info. Of 60 values, 49 match. The other 11 differ in ways the migration report announces (odometry covariance, effort in joint states, point cloud layout, the camera's principal point), and the comparison fails if the report does not announce them. CI runs this on every push; the scripts are in `tests/sim/differential/`. It covers the two test worlds. Other configurations rest on the tests and on Classic's source code, read at pinned commits.
+- On other people's robots. Nine public ROS 2 repositories from the Gazebo Classic era (Nav2, linorobot2, TIAGo, TurtleBot3 manipulation, ROSbot, articubot_one, the gazebo_ros2_control demos and others): `scan` completed on all of them; `migrate` ran on all 33 files with Classic ROS plugins, rewrote 37 plugins in 15 files and refused none. The migrated robots still expand with `xacro` and pass `check_urdf`, and are unchanged outside their `<gazebo>` blocks; migrated SDF models pass `gz sdf -k`. linorobot2's migrated two-wheel robot was spawned in Gazebo Harmonic and driven from ROS: odometry, IMU and laser arrived with Classic's topic names and frames, and the laser's distance to a wall shrank by the 0.60 m the odometry reported.
 
 Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written (no file changed), `4` internal error. A `0` with plugins under "Skipped" means those still need porting by hand.
 
 ## Troubleshooting
 
+- **Gazebo warns `XML Element[gz_frame_id], child of element[sensor], not defined in SDF. Copying[gz_frame_id] as children of [sensor]`.** Expected, and harmless. No SDF version defines `<gz_frame_id>`; the SDF parser copies it unchanged and the new Gazebo's sensors read it from there (gz-sensors `Sensor.cc`). The frames were measured: without the element, a sensor stamps its scoped name (`model/link/sensor`); with it, the Classic frame.
 - **The simulator runs, but `gz topic -l` lists nothing and the bridge passes no messages.** gz-transport may have picked a network interface on which its discovery traffic is dropped (a firewall, some Wi-Fi networks). For a simulation on one machine, `export GZ_IP=127.0.0.1` before starting anything fixes it. The smoke test sets this itself.
 
 ## Known limits

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "classic2gz"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "Scan and migrate ROS 2 simulation packages from Gazebo Classic to the new Gazebo."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,10 +16,21 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
 dependencies = ["lxml>=4.9"]
+
+[project.urls]
+Homepage = "https://github.com/banana-peels-nonano/classic2gz"
+Issues = "https://github.com/banana-peels-nonano/classic2gz/issues"
+Changelog = "https://github.com/banana-peels-nonano/classic2gz/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.4"]
@@ -29,6 +40,9 @@ classic2gz = "classic2gz.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "classic2gz.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

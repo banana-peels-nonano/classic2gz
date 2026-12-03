@@ -1,0 +1,47 @@
+name: Wrong result
+description: scan or migrate gave a wrong, missing or misleading result, or failed
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A real file is what makes a report fixable. If the package is public, a link is enough.
+        For a security problem, use the Security tab instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: classic2gz version
+      description: Output of `classic2gz --version`
+      placeholder: classic2gz 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: classic2gz migrate urdf/robot.urdf.xacro
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Full output
+      description: Everything the command printed. For migrate, include the report and the diff.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: The file, the smallest part of it that shows the problem, or a link to the public package.
+      render: xml
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+      description: If you ran the result in a simulator, say what it did, and which Gazebo and ROS 2 versions you used.
+    validations:
+      required: true

@@ -1,0 +1,4 @@
+# The source distribution carries the full test suite, fixtures included, so the tests run from it.
+graft tests
+include CHANGELOG.md CONTRIBUTING.md ROADMAP.md SECURITY.md
+global-exclude __pycache__ *.py[co]

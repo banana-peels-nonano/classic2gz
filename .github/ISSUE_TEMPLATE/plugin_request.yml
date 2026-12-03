@@ -1,0 +1,25 @@
+name: Plugin support
+description: Ask for migrate to handle another Gazebo Classic plugin
+labels: ["enhancement"]
+body:
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin
+      description: The filename as it appears in the model
+      placeholder: libgazebo_ros_planar_move.so
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: Where you use it
+      description: A public package or a model excerpt using the plugin, with the parameters you set.
+      render: xml
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: How you migrate it by hand today, or what the new Gazebo equivalent is, if you know.
