@@ -80,13 +80,21 @@ def migrate_text(text: str, label: str = "<text>") -> MigrationResult:
     scopes: list[tuple[int, ...]] = []
     for plugin in list(root.iter("plugin")):
         filename = plugin.get("filename")
-        if filename is None or xmlio.has_substitution(filename):
-            continue  # scan reports these; they are never rewritten
+        if filename is None:
+            continue  # <ros2_control> hardware plugins name a class in their text; scan reports them
+        line = source.line_of(source.start_tag(plugin).start)
+        if xmlio.has_substitution(filename):
+            result.notes.append(Note(line, SKIPPED, "plugin.dynamic",
+                                     f'filename="{filename}" is a xacro expression, which migrate does not evaluate; '
+                                     "if it names a Gazebo Classic plugin, migrate it by hand"))
+            continue
         entry = TRANSFORMS.get(kb.plugin_key(filename))
         if entry is None:
+            unsupported = _unsupported(filename, line)
+            if unsupported is not None:
+                result.notes.append(unsupported)
             continue
         code, edit_class, transform = entry
-        line = source.line_of(source.start_tag(plugin).start)
         reason = blocker(plugin)
         if reason is not None:
             result.notes.append(Note(line, SKIPPED, code, f"{filename} was not rewritten: {reason}"))
@@ -114,6 +122,22 @@ def migrate_text(text: str, label: str = "<text>") -> MigrationResult:
     result.notes = _unique(result.notes)
     result.notes.sort(key=lambda note: (note.line, note.code))
     return result
+
+
+def _unsupported(filename: str, line: int) -> Note | None:
+    """A note for a Gazebo Classic plugin that migrate does not rewrite, classified as scan classifies it.
+    A plugin that is neither in the knowledge base nor from gazebo_ros_pkgs could be anything; scan weighs
+    the evidence for those."""
+    key = kb.plugin_key(filename)
+    rule = kb.PLUGINS.get(key)
+    if rule is not None:
+        return Note(line, SKIPPED, rule.code,
+                    f"{filename}: migrate does not rewrite this plugin. By hand: {rule.action}", rule.doc)
+    if key.startswith("gazebo_ros"):
+        return Note(line, SKIPPED, "plugin.unmapped",
+                    f"{filename}: a Gazebo Classic plugin that classic2gz has no mapping for; check the feature "
+                    "comparison and port it by hand", kb.COMPARISON)
+    return None
 
 
 def _address(element) -> tuple[int, ...]:

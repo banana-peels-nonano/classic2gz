@@ -11,6 +11,7 @@ from classic2gz.bridge import complete
 from classic2gz.bridge import render as render_bridge
 from classic2gz.findings import Finding, ScanResult, Status
 from classic2gz.migrate import MigrationResult
+from classic2gz.rosnames import has_substitution
 from classic2gz.transforms import CHANGED, INFO, REQUIRED, REVIEW, SKIPPED
 
 SCHEMA_VERSION = 1
@@ -139,11 +140,15 @@ _NOTE_SECTIONS = (
 )
 
 
-def render_migration(result: MigrationResult, written: bool, bridge_path: str) -> str:
-    """The migration report. With ``written`` false it is a preview and includes the diff."""
+def render_migration(result: MigrationResult, written: bool, bridge_path: str, bridge: bool = True) -> str:
+    """The migration report. With ``written`` false it is a preview and includes the diff. With ``bridge``
+    false the bridge file is left to render_shared_bridge (several files, one bridge file)."""
     lines = [f"classic2gz migrate: {result.path}"]
-    if not result.changed:
-        lines.append("Result: NOTHING TO DO: no plugin that migrate supports was rewritten")
+    skipped = sum(1 for note in result.notes if note.level == SKIPPED)
+    if not result.changed and skipped:
+        lines.append(f"Result: NOTHING REWRITTEN: {skipped} plugin(s) here need porting by hand; see Skipped below")
+    elif not result.changed:
+        lines.append("Result: NOTHING TO DO: no plugin that migrate supports was found")
     else:
         state = "written" if written else "PREVIEW, nothing was written (use --write to apply)"
         lines.append(f"Result: {result.plugins_rewritten} plugin(s) rewritten; {state}")
@@ -161,9 +166,13 @@ def render_migration(result: MigrationResult, written: bool, bridge_path: str) -
                 lines.append(f"         source: {note.doc}")
         lines.append("")
     if not result.changed:
+        if skipped:
+            lines.append("Run `classic2gz scan` on the package to list everything that remains.")
         return "\n".join(lines) + "\n"
 
-    lines.append(f"Bridge: {len(complete(result.bridge))} entries, {'written to' if written else 'would be written to'} {bridge_path}")
+    if bridge:
+        lines.append(f"Bridge: {len(complete(result.bridge))} entries, "
+                     f"{'written to' if written else 'would be written to'} {bridge_path}")
     lines.append("Not done by migrate: the world file's system plugins, launch files, package.xml.")
     lines.append("Run `classic2gz scan` on the package to list what remains.")
     if not written:
@@ -173,6 +182,30 @@ def render_migration(result: MigrationResult, written: bool, bridge_path: str) -
             f"{result.path} (before)",
             f"{result.path} (after)",
         )
-        lines += ["", "Diff", "".join(diff).rstrip("\n"), "", f"Bridge configuration ({bridge_path})",
-                  render_bridge(result.bridge, result.path).rstrip("\n")]
+        lines += ["", "Diff", "".join(diff).rstrip("\n")]
+        if bridge:
+            lines += ["", f"Bridge configuration ({bridge_path})", render_bridge(result.bridge, result.path).rstrip("\n")]
+    return "\n".join(lines) + "\n"
+
+
+def render_shared_bridge(entries, written: bool, bridge_path: str, bridge_text: str, files: int) -> str:
+    """The bridge part of a report on several files: one file, one clock, duplicates removed."""
+    unique = complete(entries)
+    lines = ["", "Shared bridge file"]
+    if not files:
+        lines.append("  Not written: no file was changed.")
+        return "\n".join(lines) + "\n"
+    lines.append(f"  {len(unique)} entries from {files} changed file(s), "
+                 f"{'written to' if written else 'would be written to'} {bridge_path}")
+    by_topic: dict[tuple[str, str], set] = {}
+    for entry in unique:
+        if has_substitution(entry.ros_topic):
+            continue  # unevaluated xacro: the same text may hold different names; marked EDIT BEFORE USE already
+        by_topic.setdefault((entry.ros_topic, entry.direction), set()).add(entry.key)
+    for (topic, direction), keys in sorted(by_topic.items()):
+        if len(keys) > 1:
+            lines.append(f"  REVIEW: {len(keys)} different entries bridge ROS topic {topic} ({direction}); "
+                         "keep the one that matches the robot you run")
+    if not written:
+        lines += ["", f"Bridge configuration ({bridge_path})", bridge_text.rstrip("\n")]
     return "\n".join(lines) + "\n"

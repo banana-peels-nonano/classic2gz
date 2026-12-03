@@ -78,12 +78,20 @@ classic2gz scan . --ignore material --ignore plugin.unverified
 
 `--format json` produces the same information for tools; `status`, `complete` and `scope` mirror the sections above.
 
-## Migrating a file
+## Migrating
 
 ```bash
 classic2gz migrate urdf/robot.urdf.xacro           # preview: report, diff and bridge file, nothing written
 classic2gz migrate urdf/robot.urdf.xacro --write   # rewrite in place and write robot.bridge.yaml beside it
 ```
+
+A robot described in several files (drive in one xacro, each sensor in another) is migrated in one run, so that it gets one bridge file:
+
+```bash
+classic2gz migrate urdf/controllers/*.xacro urdf/sensors/*.xacro --bridge config/robot.bridge.yaml --write
+```
+
+Each file is checked and reported on its own. If any one cannot be migrated, none is written. Classic plugins that `migrate` does not rewrite are listed under "Skipped" with what to do instead.
 
 Supported: `libgazebo_ros_diff_drive.so`, `libgazebo_ros_joint_state_publisher.so`, `libgazebo_ros_imu_sensor.so`, `libgazebo_ros_ray_sensor.so` (LaserScan and PointCloud2 output) and `libgazebo_ros_camera.so` (plain `type="camera"` sensors).
 
@@ -116,7 +124,7 @@ How this was checked:
 - Tests on the output, and migrated robots run in Gazebo Sim 8.15 with `ros_gz_bridge` on ROS 2 Jazzy: namespaces, four-wheel and two-robot setups, a xacro robot spawned through `ros_gz_sim`, the TurtleBot3 Burger model, and sensors against values worked out by hand (a yawed IMU's orientation and gravity reading, a lidar range to a wall at a known distance, image size, camera_info and frames). `bash tests/sim/smoke.sh` repeats the core of it on your machine.
 - Against Gazebo Classic itself. The test worlds run in Gazebo Classic 11.10.2 with gazebo_ros 3.9.0 on ROS 2 Humble, and again after `classic2gz migrate` in the new Gazebo; the same ROS node measures both: topics and types, frames, publishing rates, top speed, acceleration and turning limits, distance and heading travelled, odometry, joint states, IMU orientation and gravity, laser ranges, point cloud layout, image size and camera_info. Of 60 values, 49 match. The other 11 differ in ways the migration report announces (odometry covariance, effort in joint states, point cloud layout, the camera's principal point), and the comparison fails if the report does not announce them. CI runs this on every push; the scripts are in `tests/sim/differential/`. It covers the two test worlds. Other configurations rest on the tests and on Classic's source code, read at pinned commits.
 
-Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written, `4` internal error.
+Exit codes: `0` nothing to do or written, `1` preview with changes pending, `2` usage error (nothing written), `3` not migrated: refused or could not be written (no file changed), `4` internal error. A `0` with plugins under "Skipped" means those still need porting by hand.
 
 ## Troubleshooting
 

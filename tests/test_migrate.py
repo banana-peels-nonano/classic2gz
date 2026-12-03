@@ -13,6 +13,7 @@ from classic2gz import xmlio
 from classic2gz.bridge import BridgeEntry, render
 from classic2gz.cli import default_bridge_path, main
 from classic2gz.migrate import MigrationRefused, migrate_file, migrate_text
+from classic2gz.report import render_migration
 from classic2gz.scan import scan_path
 from classic2gz.transforms import halve, negate
 
@@ -285,6 +286,34 @@ def test_a_turning_limit_that_cannot_be_computed_is_left_for_a_human():
         assert "add <max_angular_acceleration>" in note.text
 
 
+def test_classic_plugins_migrate_cannot_rewrite_are_named_not_passed_over():
+    # Seen on linorobot2 and the gazebo_ros2_control demos (Dec 2026): files holding only an unsupported
+    # Classic plugin were reported as "NOTHING TO DO", which reads as "this file is done".
+    plugins = (
+        '<gazebo><plugin name="c" filename="libgazebo_ros2_control.so"/></gazebo>'
+        '<gazebo><plugin name="p" filename="libgazebo_ros_planar_move.so"/></gazebo>'
+        '<gazebo><plugin name="x" filename="${plugin_lib}"/></gazebo>'
+        '<gazebo><plugin name="m" filename="libmy_own_plugin.so"/></gazebo>'
+    )
+    result = migrate_text(urdf(plugins))
+    assert not result.changed
+    assert codes(result, "skipped") == ["plugin.dynamic", "plugin.ros2_control", "plugin.unmapped"]  # not the custom one
+    report = render_migration(result, written=False, bridge_path="x.bridge.yaml")
+    assert "NOTHING REWRITTEN: 3 plugin(s) here need porting by hand" in report and "NOTHING TO DO" not in report
+
+
+def test_an_unsupported_plugin_is_listed_next_to_rewritten_ones():
+    result = migrate_text(diff_drive("", wrapper='{}<gazebo><plugin name="p" filename="libgazebo_ros_p3d.so"/></gazebo>'))
+    assert result.plugins_rewritten == 1
+    assert "plugin.unmapped" in codes(result, "skipped")
+
+
+def test_a_file_without_classic_plugins_has_nothing_to_do():
+    result = migrate_text(urdf('<gazebo><plugin name="m" filename="libmy_own_plugin.so"/></gazebo>'))
+    assert not result.notes
+    assert "NOTHING TO DO" in render_migration(result, written=False, bridge_path="x.bridge.yaml")
+
+
 def test_covariance_and_wheel_tf_are_removed_with_a_review_note():
     result = migrate_text(diff_drive(
         "<publish_odom>true</publish_odom><publish_wheel_tf>true</publish_wheel_tf>"
@@ -485,6 +514,71 @@ def test_bridge_path_can_be_chosen(model):
     target.parent.mkdir()
     assert main(["migrate", str(model), "--write", "--bridge", str(target)]) == 0
     assert target.exists() and not (model.parent / "robot.bridge.yaml").exists()
+
+
+# Several files of one robot ----------------------------------------------------------------------
+# Real robots split their description over files (linorobot2: drive, IMU, laser and camera each in their
+# own xacro). Migrated one by one, each got its own bridge file with its own clock entry.
+JOINTS_ONLY = urdf('<gazebo><plugin name="js" filename="libgazebo_ros_joint_state_publisher.so"/></gazebo>')
+DRIVE_ONLY = diff_drive("<left_joint>l</left_joint><right_joint>r</right_joint>")
+
+
+def robot_files(tmp_path, *texts):
+    paths = []
+    for i, text in enumerate(texts):
+        path = tmp_path / f"part{i}.urdf.xacro"
+        path.write_text(text)
+        paths.append(path)
+    return paths
+
+
+def test_several_files_share_one_bridge_file(tmp_path, capsys):
+    drive, joints = robot_files(tmp_path, DRIVE_ONLY, JOINTS_ONLY)
+    bridge = tmp_path / "robot.bridge.yaml"
+    assert main(["migrate", str(drive), str(joints), "--bridge", str(bridge), "--write"]) == 0
+    assert "gz-sim-diff-drive-system" in drive.read_text() and "gz-sim-joint-state-publisher-system" in joints.read_text()
+    text = bridge.read_text()
+    assert text.count("- ros_topic_name:") == 3 and text.count('ros_topic_name: "/clock"') == 1
+    assert "part0.urdf.xacro, part1.urdf.xacro" in text  # where the entries came from
+    assert not list(tmp_path.glob("part*.bridge.yaml"))
+    assert "3 entries from 2 changed file(s), written to" in capsys.readouterr().out
+
+
+def test_several_files_need_an_explicit_bridge_path(tmp_path, capsys):
+    drive, joints = robot_files(tmp_path, DRIVE_ONLY, JOINTS_ONLY)
+    assert main(["migrate", str(drive), str(joints), "--write"]) == 2
+    assert "--bridge" in capsys.readouterr().err
+    assert drive.read_text() == DRIVE_ONLY and joints.read_text() == JOINTS_ONLY
+
+
+def test_one_refused_file_stops_every_file(tmp_path, capsys):
+    drive, broken = robot_files(tmp_path, DRIVE_ONLY, "<robot><plugin></robot>")
+    bridge = tmp_path / "robot.bridge.yaml"
+    assert main(["migrate", str(drive), str(broken), "--bridge", str(bridge), "--write"]) == 3
+    assert drive.read_text() == DRIVE_ONLY and not bridge.exists()
+    assert "no file was changed" in capsys.readouterr().err
+
+
+def test_the_same_file_twice_is_a_usage_error(tmp_path):
+    (drive,) = robot_files(tmp_path, DRIVE_ONLY)
+    assert main(["migrate", str(drive), str(tmp_path / "." / drive.name), "--bridge", str(tmp_path / "b.yaml")]) == 2
+
+
+def test_the_bridge_file_may_not_be_one_of_the_models(tmp_path):
+    drive, joints = robot_files(tmp_path, DRIVE_ONLY, JOINTS_ONLY)
+    assert main(["migrate", str(drive), str(joints), "--bridge", str(joints), "--write"]) == 2
+    assert joints.read_text() == JOINTS_ONLY
+
+
+def test_clashing_entries_in_a_shared_bridge_file_are_flagged():
+    from classic2gz.report import render_shared_bridge
+    entries = [BridgeEntry("odom", "odom", "nav_msgs/msg/Odometry", "gz.msgs.Odometry", "GZ_TO_ROS"),
+               BridgeEntry("odom", "model/odom", "nav_msgs/msg/Odometry", "gz.msgs.Odometry", "GZ_TO_ROS"),
+               BridgeEntry("${t}", "${t}", "sensor_msgs/msg/Imu", "gz.msgs.IMU", "GZ_TO_ROS"),
+               BridgeEntry("${t}", "${t}", "sensor_msgs/msg/LaserScan", "gz.msgs.LaserScan", "GZ_TO_ROS")]
+    text = render_shared_bridge(entries, written=False, bridge_path="b.yaml", bridge_text="", files=2)
+    assert "REVIEW: 2 different entries bridge ROS topic odom" in text
+    assert "${t}" not in text.split("Bridge configuration")[0]  # unevaluated names are flagged elsewhere
 
 
 def test_refusal_and_usage_errors_have_their_own_exit_codes(tmp_path, capsys):

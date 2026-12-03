@@ -43,7 +43,7 @@ One complete workflow: point the tool at a package, learn exactly what must chan
 - A custom plugin whose source is not under the scanned path cannot be classified and is reported as `unresolved` until declared.
 - Files that `xacro:include` pulls from outside the scanned path are listed, not inspected.
 - Some Classic parameters have no exact equivalent; these are reported, never silently translated.
-- `migrate` works on one file at a time. It does not rewrite a plugin inside `xacro:if` / `xacro:unless`, or one that contains xacro elements, entity references or wildcard remappings; it says which and why.
+- `migrate` treats each file on its own (several files of one robot can share one bridge file). It does not rewrite a plugin inside `xacro:if` / `xacro:unless`, or one that contains xacro elements, entity references or wildcard remappings; it says which and why.
 - Topic names that are decided at run time (`spawn_entity.py -robot_namespace`, ROS arguments given to `gzserver`) are not visible in a model file and are not followed.
 - Gazebo Classic was run for the two test worlds only. For other configurations, what Classic did is taken from its source code; the README lists what was measured, under "How this was checked".
 

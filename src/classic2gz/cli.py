@@ -30,7 +30,12 @@ from classic2gz import __version__
 from classic2gz.bridge import render as render_bridge
 from classic2gz.findings import Status
 from classic2gz.migrate import MigrationRefused, migrate_file
-from classic2gz.report import render_json, render_migration, render_text
+from classic2gz.report import (
+    render_json,
+    render_migration,
+    render_shared_bridge,
+    render_text,
+)
 from classic2gz.scan import scan_path
 
 EXIT_CLEAN = 0
@@ -85,16 +90,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     migrate = commands.add_parser(
         "migrate",
-        help="rewrite the supported Gazebo Classic plugins in one model file (preview unless --write)",
+        help="rewrite the supported Gazebo Classic plugins in model files (preview unless --write)",
         epilog="exit codes: 0 nothing to do or written, 1 preview with changes pending, 2 usage error, "
-        "3 refused (file untouched), 4 internal error",
+        "3 refused (no file changed), 4 internal error",
     )
-    migrate.add_argument("file", help="a URDF, xacro or SDF file")
-    migrate.add_argument("--write", action="store_true", help="rewrite the file in place and write the bridge file")
+    migrate.add_argument(
+        "file", nargs="+",
+        help="a URDF, xacro or SDF file; several files of one robot share one bridge file (needs --bridge)",
+    )
+    migrate.add_argument("--write", action="store_true", help="rewrite the files in place and write the bridge file")
     migrate.add_argument(
         "--bridge",
         metavar="PATH",
-        help="where to write the ros_gz_bridge configuration (default: next to the file, NAME.bridge.yaml)",
+        help="where to write the ros_gz_bridge configuration (default for one file: next to it, NAME.bridge.yaml)",
     )
     migrate.add_argument("--force", action="store_true", help="overwrite an existing bridge file")
     return parser
@@ -143,55 +151,77 @@ def default_bridge_path(model: Path) -> Path:
 
 
 def _migrate(args) -> int:
-    model = Path(args.file)
-    if not model.is_file():
-        print(f"classic2gz: not a file: {args.file}", file=sys.stderr)
+    models = [Path(name) for name in args.file]
+    for model, name in zip(models, args.file):
+        if not model.is_file():
+            print(f"classic2gz: not a file: {name}", file=sys.stderr)
+            return EXIT_USAGE
+    if len({model.resolve() for model in models}) < len(models):
+        print("classic2gz: the same file is named twice", file=sys.stderr)
         return EXIT_USAGE
-    bridge_path = Path(args.bridge) if args.bridge else default_bridge_path(model)
-    try:
-        result = migrate_file(model)
-    except MigrationRefused as refusal:
-        print(f"classic2gz: {args.file} was not changed: {refusal}", file=sys.stderr)
-        return EXIT_REFUSED
+    if len(models) > 1 and not args.bridge:
+        print("classic2gz: several files share one bridge file; say where it goes with --bridge PATH", file=sys.stderr)
+        return EXIT_USAGE
+    bridge_path = Path(args.bridge) if args.bridge else default_bridge_path(models[0])
 
-    bridge_text = render_bridge(result.bridge, model.name)
-    write = args.write and result.changed
+    results = []
+    for model, name in zip(models, args.file):
+        try:
+            results.append(migrate_file(model))
+        except MigrationRefused as refusal:
+            unchanged = "no file was changed" if len(models) > 1 else "it was not changed"
+            print(f"classic2gz: {name} cannot be migrated, so {unchanged}: {refusal}", file=sys.stderr)
+            return EXIT_REFUSED
+
+    entries = [entry for result in results for entry in result.bridge]
+    bridge_text = render_bridge(entries, ", ".join(model.name for model in models))
+    changed = [(model, result) for model, result in zip(models, results) if result.changed]
+    write = args.write and bool(changed)
     if write:
         # A symlinked model is rewritten where it really lives, so the link stays a link.
-        target = model.resolve()
-        problem = _bridge_problem(bridge_path, target, bridge_text, args.force)
+        targets = [model.resolve() for model, _ in changed]
+        problem = _bridge_problem(bridge_path, targets, bridge_text, args.force)
         if problem is not None:
             print(f"classic2gz: {problem}; nothing was written.", file=sys.stderr)
             return EXIT_USAGE
         try:
-            # The bridge file first: should the second step fail, the model is still Classic
+            # The bridge file first: should a later step fail, the models are still Classic
             # and the next run starts from the same place.
-            _write_all([(bridge_path, bridge_text), (target, result.migrated)])
+            _write_all([(bridge_path, bridge_text)]
+                       + [(target, result.migrated) for target, (_, result) in zip(targets, changed)])
         except _WriteFailed as failure:
             print(f"classic2gz: {failure}", file=sys.stderr)
             return EXIT_REFUSED
+
+    if len(results) == 1:
+        report = render_migration(results[0], written=write, bridge_path=str(bridge_path))
+    else:
+        report = "\n".join(render_migration(result, written=write, bridge_path=str(bridge_path), bridge=False)
+                           for result in results)
+        report += render_shared_bridge(entries, written=write, bridge_path=str(bridge_path),
+                                       bridge_text=bridge_text, files=len(changed))
     try:
-        sys.stdout.write(render_migration(result, written=write, bridge_path=str(bridge_path)))
+        sys.stdout.write(report)
         sys.stdout.flush()
     except BrokenPipeError:
         try:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         except (OSError, ValueError, AttributeError):
             pass
-    if result.changed and not write:
+    if changed and not write:
         return EXIT_CHANGES_PENDING
     return EXIT_CLEAN
 
 
-def _bridge_problem(bridge_path: Path, model: Path, bridge_text: str, force: bool) -> str | None:
+def _bridge_problem(bridge_path: Path, models: list[Path], bridge_text: str, force: bool) -> str | None:
     """Why the bridge file cannot be written, checked before anything is touched."""
     if bridge_path.is_dir():
         return f"{bridge_path} is a directory, not a place for the bridge file"
     if not bridge_path.parent.is_dir():
         return f"the directory {bridge_path.parent} for the bridge file does not exist"
     if bridge_path.exists():
-        if bridge_path.resolve() == model:
-            return "the bridge file and the model file are the same file"
+        if bridge_path.resolve() in models:
+            return "the bridge file and a model file are the same file"
         try:
             same = bridge_path.read_bytes() == bridge_text.encode("utf-8")
         except OSError as exc:
