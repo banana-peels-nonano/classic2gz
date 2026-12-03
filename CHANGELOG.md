@@ -2,7 +2,7 @@
 
 All notable changes to classic2gz. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, a minor version may change behaviour.
 
-## Unreleased
+## 0.1.0 — 2026-12-03
 
 First release.
 

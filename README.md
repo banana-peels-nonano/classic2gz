@@ -2,17 +2,17 @@
 
 Scan and migrate ROS 2 simulation packages from **Gazebo Classic** to the **new Gazebo** (Harmonic and later).
 
-> **Status: pre-release.** `classic2gz scan` is complete. `classic2gz migrate` rewrites the diff drive, joint state publisher, IMU, lidar and camera plugins, verified in simulation. See [ROADMAP.md](ROADMAP.md).
+> **Status: 0.1.0, alpha.** `classic2gz scan` is complete. `classic2gz migrate` rewrites the diff drive, joint state publisher, IMU, lidar and camera plugins, verified in simulation and against Gazebo Classic. See the [roadmap](https://github.com/banana-peels-nonano/classic2gz/blob/main/ROADMAP.md) and the [changelog](https://github.com/banana-peels-nonano/classic2gz/blob/main/CHANGELOG.md).
 > Unofficial project, not affiliated with Open Robotics.
 
-## Try it
+## Install
 
 ```bash
-git clone https://github.com/banana-peels-nonano/classic2gz.git && cd classic2gz
-python3 -m venv .venv && . .venv/bin/activate      # on Ubuntu, first: sudo apt install python3-venv
-pip install -e ".[dev]"
+pipx install classic2gz        # on Ubuntu: sudo apt install pipx
 classic2gz scan path/to/your_ros2_package
 ```
+
+Python 3.10 or newer, on Linux. To work on classic2gz itself, see [CONTRIBUTING.md](https://github.com/banana-peels-nonano/classic2gz/blob/main/CONTRIBUTING.md).
 
 `scan` reads files only. It never modifies anything and needs neither ROS nor Gazebo installed.
 
