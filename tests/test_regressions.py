@@ -6,6 +6,7 @@ Each section states the defect, then pins the corrected behaviour.
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 from conftest import urdf
@@ -431,6 +432,20 @@ def test_find_is_resolved_for_packages_inside_the_path(tree):
     })
     targets = [target for _, _, target in scan_path(root).scope.includes_not_followed]
     assert targets == ["$(find my_desc)/urdf/missing.xacro"]
+
+
+def test_find_is_resolved_when_the_path_is_relative(tree, monkeypatch):
+    # Seen on linorobot2 (Dec 2026): `classic2gz scan .` listed 40 includes of its own packages
+    # as "outside this path"; with an absolute path it listed none.
+    root = tree({
+        "ws/desc/package.xml": '<package format="3"><name>my_desc</name></package>',
+        "ws/desc/urdf/mech/base.xacro": urdf(""),
+        "ws/desc/urdf/robots/robot.xacro": urdf('<xacro:include filename="$(find my_desc)/urdf/mech/base.xacro"/>'),
+    })
+    monkeypatch.chdir(root / "ws")
+    assert scan_path(Path(".")).scope.includes_not_followed == []
+    monkeypatch.chdir(root)
+    assert scan_path(Path("ws")).scope.includes_not_followed == []
 
 
 def test_undeclared_xacro_prefix_is_unparsed_not_silently_empty(tree):

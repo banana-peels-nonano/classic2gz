@@ -458,8 +458,9 @@ def _include_is_inside(target: str, source: Path, base: Path, packages: dict[str
     """True when an include points at a file under the scan root, which is scanned in its own right."""
     match = _FIND.match(target)
     if match and match.group(1) in packages:
-        # $(find pkg) can be resolved without ROS when pkg's package.xml is under the scan root.
-        target = str(packages[match.group(1)]) + target[match.end():]
+        # $(find pkg) can be resolved without ROS when pkg's package.xml is under the scan root. Absolute,
+        # because a relative package directory would be read relative to the including file's directory.
+        target = str(packages[match.group(1)].resolve()) + target[match.end():]
     if not target or xmlio.has_substitution(target):
         return False
     resolved = (source.parent / target).resolve()
