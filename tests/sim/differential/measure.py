@@ -101,6 +101,18 @@ if world == "drive":
             return m.twist.twist.angular.z
 
         last = odom[-1].pose.pose
+        final_yaw = 2 * math.atan2(last.orientation.z, last.orientation.w)
+        vx_integral = sum(vx(a) * (stamp(b) - stamp(a)) for a, b in pairwise(odom))
+        wz_integral = sum(wz(a) * (stamp(b) - stamp(a)) for a, b in pairwise(odom))
+
+        def heading(m):
+            return 2 * math.atan2(m.pose.pose.orientation.z, m.pose.pose.orientation.w)
+
+        # Forward speed is in the robot's frame; turned into the odom frame step by step, it must add up to
+        # the position (a robot turning on the spot jitters forward and back while its heading changes).
+        x0, y0 = odom[0].pose.pose.position.x, odom[0].pose.pose.position.y
+        dx = sum(vx(a) * math.cos(heading(a)) * (stamp(b) - stamp(a)) for a, b in pairwise(odom))
+        dy = sum(vx(a) * math.sin(heading(a)) * (stamp(b) - stamp(a)) for a, b in pairwise(odom))
         out.update({
             "odom_frames": sorted({(m.header.frame_id, m.child_frame_id) for m in odom}),
             "odom_rate": rate(odom),
@@ -112,10 +124,15 @@ if world == "drive":
             # The steepest change of turn rate between two messages: at most the turning limit (written by
             # migrate), about 10 rad/s^2 at 20 Hz without one.
             "steepest_spin_step": round(max(abs(v) for v in steps(odom, wz)), 2),
+            # Totals depend on how long this script's command took to reach the simulator (on a busy machine
+            # Classic once got the stop command one 20 Hz period late: 15 mm further), so they are reported,
+            # not compared. What is compared: the pose agrees with the velocities the same messages report.
             "final_xy": [round(last.position.x, 4), round(last.position.y, 4)],
-            "final_yaw": round(2 * math.atan2(last.orientation.z, last.orientation.w), 4),
-            # the pose must agree with the velocities the same messages report
-            "vx_integral": round(sum(vx(a) * (stamp(b) - stamp(a)) for a, b in pairwise(odom)), 4),
+            "final_yaw": round(final_yaw, 4),
+            "vx_integral": round(vx_integral, 4),
+            "wz_integral": round(wz_integral, 4),
+            "odom_drift": round(math.hypot(last.position.x - x0 - dx, last.position.y - y0 - dy), 4),
+            "heading_drift": round(math.atan2(math.sin(final_yaw - wz_integral), math.cos(final_yaw - wz_integral)), 4),
             "pose_covariance_diag": [odom[-1].pose.covariance[i] for i in (0, 7, 35)],
             "twist_covariance_diag": [odom[-1].twist.covariance[i] for i in (0, 7, 35)],
         })

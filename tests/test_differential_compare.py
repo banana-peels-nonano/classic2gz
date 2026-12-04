@@ -14,7 +14,8 @@ DRIVE = {
     "topics": ["/cmd_vel geometry_msgs/msg/Twist", "/odom nav_msgs/msg/Odometry"],
     "odom_frames": [["odom", "base_footprint"]], "odom_rate": 20.0,
     "cruise_vx": 0.0, "cruise_wz": 0.5, "accel_range": [-0.006, 0.009], "steepest_spin_step": 6.67,
-    "final_xy": [0.0004, -0.0002], "final_yaw": 2.2507, "vx_integral": 0.003,
+    "final_xy": [0.0004, -0.0002], "final_yaw": 2.2507, "vx_integral": 0.0003, "wz_integral": 2.2505,
+    "odom_drift": 0.0001, "heading_drift": 0.0002,
     "pose_covariance_diag": [1e-05, 1e-05, 0.001], "twist_covariance_diag": [1e-05, 1e-05, 0.001],
     "tf_pairs": [["odom", "base_footprint"]], "js_names": ["l", "r"], "js_rate": 10.0, "js_fields": [2, 2, 0],
 }
@@ -49,12 +50,19 @@ def test_classic_overshooting_for_a_moment_is_not_a_difference(tmp_path):
     assert compare.main(results(tmp_path, classic_turn={"steepest_spin_step": 6.45, "final_yaw": 2.2496})) == 0
 
 
+def test_classic_receiving_the_stop_command_late_is_not_a_difference(tmp_path):
+    # CI run #7 (4 Dec 2026): same 0.300 m/s, stopped one 20 Hz period later, 15 mm further, odometry consistent.
+    late = {"final_xy": [0.0154, 0.0002], "vx_integral": 0.0152, "final_yaw": 2.275, "wz_integral": 2.2748}
+    assert compare.main(results(tmp_path, classic_turn=late)) == 0
+
+
 def test_no_turning_limit_fails(tmp_path, capsys):
     assert compare.main(results(tmp_path, new_turn={"steepest_spin_step": 10.0})) == 1
     assert "UNEXPLAINED" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("field, value", [("cruise_wz", 0.47), ("final_yaw", 2.24), ("odom_frames", [["odom", "x"]])])
+@pytest.mark.parametrize("field, value", [("cruise_wz", 0.47), ("heading_drift", 0.02), ("odom_drift", 0.1),
+                                          ("odom_frames", [["odom", "x"]])])
 def test_a_real_difference_fails(tmp_path, field, value):
     assert compare.main(results(tmp_path, new_turn={field: value})) == 1
 

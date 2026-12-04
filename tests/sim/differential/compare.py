@@ -6,6 +6,7 @@ RESULTS_DIR holds classic_<scenario>.json and new_<scenario>.json from measure.p
 report_sensors.txt, the output of `classic2gz migrate` on each world. Every measured value ends up as
 
     SAME         equal (exactly, or within the tolerance stated in TOLERANCE)
+    INFO         printed for reading, not compared (see INFO)
     EXPECTED     different, and the migration report announces it: the note's code must be in the report
     UNEXPLAINED  anything else
 
@@ -31,9 +32,12 @@ EXPECTED = {
 
 # Absolute tolerances for physical quantities. Anything not listed must match exactly.
 TOLERANCE = {
-    "final_xy": 0.005,          # metres after 1.35 m of travel
-    "final_yaw": 0.005,         # radians after 2.25 rad of turning
-    "vx_integral": 0.01,        # turning on the spot, Classic drifts up to 3 mm
+    # Metres between the pose and the forward speed integrated from 20 Hz messages: 1.5 % of the 1.35 m drive.
+    # Classic integrates its wheels every physics step, so integrating its jittery 20 Hz snapshots while it
+    # spins on the spot leaves 2.3 to 3.1 mm (11 runs, 3-4 Dec 2026); a pose in the wrong frame would be
+    # tens of centimetres off.
+    "odom_drift": 0.02,
+    "heading_drift": 0.005,     # radians between the heading and the integrated turn rate
     "cruise_vx": 0.005,         # m/s, settled while commanded
     "cruise_wz": 0.005,         # rad/s, settled while commanded
     "accel_range": 0.05,        # Classic shows up to 0.01 m/s^2 of jitter while turning on the spot
@@ -41,6 +45,11 @@ TOLERANCE = {
     "odom_rate": 0.1, "js_rate": 0.1, "imu.rate": 0.1, "scan.rate": 0.1, "image.rate": 0.1,
     "imu.acc_z": 0.01, "imu.q": 0.001, "scan.r30": 0.005,
 }
+
+# Reported for reading, never compared: how far and how much a robot turned in total depends on how long this
+# test's own command took to reach the simulator. In CI run #7 (4 Dec 2026) Classic got the stop command one
+# 20 Hz period late and drove 15 mm further at the same 0.300 m/s; that is the test harness, not the migration.
+INFO = {"final_xy", "final_yaw", "vx_integral", "wz_integral"}
 
 # Odometry arrives every 0.05 s. With the turning limit migrate writes (2 x 1.0 / 0.3 m = 6.67 rad/s^2) the
 # ramp to 0.5 rad/s takes 0.075 s, so depending on where it falls between two messages the steepest step
@@ -90,7 +99,9 @@ def main(results: Path) -> int:
         for key in sorted(old.keys() | new.keys()):
             a, b = old.get(key, "(missing)"), new.get(key, "(missing)")
             band = BANDS.get((scenario, key))
-            if band:
+            if key in INFO:
+                verdict = "INFO (not compared: depends on command timing)"
+            elif band:
                 ok = in_band(a, band) and in_band(b, band)
                 verdict = f"SAME (both within {band[0]:g}..{band[1]:g})" if ok else "UNEXPLAINED"
             elif within(a, b, TOLERANCE.get(key, 0)):

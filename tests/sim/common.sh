@@ -48,10 +48,13 @@ start_sim() {  # start_sim NAME WORLD [extra gz sim arguments]
   sleep 6
 }
 
-stop_sim() {
+stop_sim() {  # gz sim does not always exit on SIGTERM, and an unbounded wait would hang the test: ask, then force
   [ -n "$bridge" ] && kill "$bridge" 2>/dev/null
   [ -n "$server" ] && kill "$server" 2>/dev/null
   pkill -f "$work/" 2>/dev/null   # the simulation server is a child of the `gz` launcher
+  local _
+  for _ in $(seq 10); do pgrep -f "$work/" >/dev/null || break; sleep 1; done
+  pkill -9 -f "$work/" 2>/dev/null
   wait 2>/dev/null
   server=""; bridge=""
   sleep 1
