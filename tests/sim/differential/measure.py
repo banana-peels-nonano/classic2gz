@@ -80,6 +80,12 @@ def rate(messages):
     return round(1 / gaps[len(gaps) // 2], 2) if gaps else None
 
 
+def settled(messages, value):
+    """Median of a value while the command holds, from 1 s after it starts until it ends."""
+    window = [value(m) for m in messages if start + DRIVE_FROM + 1.0 <= stamp(m) <= start + DRIVE_TO]
+    return sorted(window)[len(window) // 2] if window else float("nan")
+
+
 def steps(messages, value):
     """Change per second between consecutive messages."""
     return [(value(b) - value(a)) / (stamp(b) - stamp(a)) for a, b in pairwise(messages) if stamp(b) > stamp(a)]
@@ -98,10 +104,14 @@ if world == "drive":
         out.update({
             "odom_frames": sorted({(m.header.frame_id, m.child_frame_id) for m in odom}),
             "odom_rate": rate(odom),
-            "max_vx": round(max(vx(m) for m in odom), 4),
-            "max_wz": round(max(abs(wz(m)) for m in odom), 4),
+            # Settled values, not peaks: how far Classic overshoots for a moment depends on where the command
+            # lands in its physics step (0.5001 or 0.5107 rad/s on identical runs), which no migration controls.
+            "cruise_vx": round(settled(odom, vx), 4),
+            "cruise_wz": round(settled(odom, wz), 4),
             "accel_range": [round(min(steps(odom, vx)), 3), round(max(steps(odom, vx)), 3)],
-            "spin_accel_range": [round(min(steps(odom, wz)), 2), round(max(steps(odom, wz)), 2)],
+            # The steepest change of turn rate between two messages: at most the turning limit (written by
+            # migrate), about 10 rad/s^2 at 20 Hz without one.
+            "steepest_spin_step": round(max(abs(v) for v in steps(odom, wz)), 2),
             "final_xy": [round(last.position.x, 4), round(last.position.y, 4)],
             "final_yaw": round(2 * math.atan2(last.orientation.z, last.orientation.w), 4),
             # the pose must agree with the velocities the same messages report

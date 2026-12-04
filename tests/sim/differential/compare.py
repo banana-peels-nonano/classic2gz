@@ -33,19 +33,20 @@ EXPECTED = {
 TOLERANCE = {
     "final_xy": 0.005,          # metres after 1.35 m of travel
     "final_yaw": 0.005,         # radians after 2.25 rad of turning
-    "vx_integral": 0.005,
-    "max_vx": 0.015,            # Classic overshot 0.5 rad/s to 0.5107 once in eight turning runs (2 Dec 2026)
-    "max_wz": 0.015,
+    "vx_integral": 0.01,        # turning on the spot, Classic drifts up to 3 mm
+    "cruise_vx": 0.005,         # m/s, settled while commanded
+    "cruise_wz": 0.005,         # rad/s, settled while commanded
     "accel_range": 0.05,        # Classic shows up to 0.01 m/s^2 of jitter while turning on the spot
+    "steepest_spin_step": 0.2,  # driving straight: both near zero
     "odom_rate": 0.1, "js_rate": 0.1, "imu.rate": 0.1, "scan.rate": 0.1, "image.rate": 0.1,
     "imu.acc_z": 0.01, "imu.q": 0.001, "scan.r30": 0.005,
 }
 
-# Odometry arrives every 0.05 s. A ramp limited to 6.67 rad/s^2 (2 x 1.0 / 0.3 m) takes 0.075 s to reach
-# 0.5 rad/s, so depending on where it falls between two samples the largest step between neighbours reads
-# 5.0 to 6.67 rad/s^2; an unlimited jump reads 10. Both simulators must read inside the band.
-BANDS = {("turn", "spin_accel_range"): (5.0 - 0.05, 6.67 + 0.05)}
-TOLERANCE["spin_accel_range"] = 0.05  # elsewhere: no turning, both near zero
+# Odometry arrives every 0.05 s. With the turning limit migrate writes (2 x 1.0 / 0.3 m = 6.67 rad/s^2) the
+# ramp to 0.5 rad/s takes 0.075 s, so depending on where it falls between two messages the steepest step
+# between neighbours reads 5.0 to 6.67 rad/s^2, plus timestamp jitter; with no limit it reads 10.
+# Measured on 3 Dec 2026, 4 + 4 runs: Classic 6.45 or 6.67, new Gazebo 5.4 to 6.65.
+BANDS = {("turn", "steepest_spin_step"): (4.9, 7.4)}
 
 
 def flat(values, prefix=""):
@@ -64,9 +65,19 @@ def within(a, b, tolerance):
     return a == b
 
 
-def in_band(values, band):
+def in_band(value, band):
     low, high = band
-    return isinstance(values, list) and all(low <= abs(v) <= high for v in values)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
+
+
+def margin(a, b, tolerance):
+    """How much of the tolerance a numeric difference used, for the log."""
+    pairs = list(zip(a, b)) if isinstance(a, list) and isinstance(b, list) else [(a, b)]
+    try:
+        difference = max(abs(x - y) for x, y in pairs)
+    except TypeError:
+        return ""
+    return f" (difference {difference:.4g}, {100 * difference / tolerance:.0f}% of tolerance {tolerance:g})"
 
 
 def main(results: Path) -> int:
@@ -83,7 +94,7 @@ def main(results: Path) -> int:
                 ok = in_band(a, band) and in_band(b, band)
                 verdict = f"SAME (both within {band[0]:g}..{band[1]:g})" if ok else "UNEXPLAINED"
             elif within(a, b, TOLERANCE.get(key, 0)):
-                verdict = "SAME"
+                verdict = "SAME" + (margin(a, b, TOLERANCE[key]) if key in TOLERANCE else "")
             elif key in EXPECTED:
                 why, code = EXPECTED[key]
                 if code in reports[world]:
